@@ -1,0 +1,139 @@
+"""EMA sweep and fib search for one coin, on the full year, with fixed reward to risk.
+
+Stage 1, EMA sweep (fib starts at cfg fib_entry and fib_sl, take profit set by rr):
+  Sweep A: EMA 1 over the sweep A range. EMA 4 fixed at ema4_during_a. EMA 2 and EMA 3 fixed.
+  Sweep B: EMA 4 over the sweep B range. EMA 1 = best EMA 1 from sweep A.
+Stage 2, fib search on the best EMA set:
+  Entry and stop loss over their grids. Take profit = entry + rr * risk, so rr stays fixed.
+
+Ranking uses cfg rank_by ("win_rate" or "expectancy_r"), with at least cfg min_resolved resolved trades.
+Each result carries Resolved, Wins, Losses, Live (open or pending) and Cancelled.
+"""
+from dataclasses import replace
+
+from src.strategy import run
+
+
+def grid(start, stop, step):
+    """Inclusive grid from start to stop with a signed step. Rounded to avoid float drift."""
+    n = round((stop - start) / step) + 1
+    return [round(start + i * step, 6) for i in range(n)]
+
+
+def evaluate(bars, p):
+    _, s = run(bars, p)
+    return {
+        "resolved": s["resolved"],
+        "wins": s["wins"],
+        "losses": s["losses"],
+        "live": s["open"],
+        "cancelled": s["cancelled"],
+        "win_rate": s["win_rate"],
+        "expectancy_gross": s["expectancy_gross"],
+        "expectancy_r": s["expectancy_r"],
+    }
+
+
+def best(rows, min_resolved, rank_by="win_rate"):
+    eligible = [r for r in rows if r["resolved"] >= min_resolved and r.get(rank_by) is not None]
+    if not eligible:
+        return None
+    return max(eligible, key=lambda r: (r[rank_by], r["resolved"]))
+
+
+def sweep_emas(bars, base, cfg, tick=None):
+    """Stage 1. Returns (best_a, best_b, rows_a, rows_b).
+
+    tick(done, total), if given, is called after each run so the page can show progress.
+    """
+    a_lo, a_hi, a_step = cfg["a_range"]
+    b_lo, b_hi, b_step = cfg["b_range"]
+    rank_by, min_res = cfg["rank_by"], cfg["min_resolved"]
+    a_vals, b_vals = grid(a_lo, a_hi, a_step), grid(b_lo, b_hi, b_step)
+    total, done = len(a_vals) + len(b_vals), 0
+
+    rows_a = []
+    for e1 in a_vals:
+        p = replace(base, ema1=int(e1), ema2=cfg["ema2"], ema3=cfg["ema3"], ema4=cfg["ema4_during_a"])
+        rows_a.append({"ema1": int(e1), "ema4": cfg["ema4_during_a"], **evaluate(bars, p)})
+        done += 1
+        if tick:
+            tick(done, total)
+    best_a = best(rows_a, min_res, rank_by)
+    if best_a is None:
+        if tick:
+            tick(total, total)
+        return None, None, rows_a, []
+
+    rows_b = []
+    for e4 in b_vals:
+        p = replace(base, ema1=best_a["ema1"], ema2=cfg["ema2"], ema3=cfg["ema3"], ema4=int(e4))
+        rows_b.append({"ema1": best_a["ema1"], "ema4": int(e4), **evaluate(bars, p)})
+        done += 1
+        if tick:
+            tick(done, total)
+    best_b = best(rows_b, min_res, rank_by)
+    return best_a, best_b, rows_a, rows_b
+
+
+def _with_emas(base, vals):
+    return replace(base, ema1=vals[1], ema2=vals[2], ema3=vals[3], ema4=vals[4])
+
+
+def sweep_chain(bars, base, cfg, tick=None):
+    """Sweep every EMA that is not fixed, one at a time, in order 1, 2, 3, 4.
+
+    cfg keys:
+      order:   EMA numbers to sweep, in order, e.g. [1, 4]. Empty means no sweep.
+      ranges:  {ema number: (start, end, step)} for each swept EMA.
+      fixed:   {ema number: value} used for every EMA not being swept at that moment.
+      rank_by, min_resolved: ranking rule.
+    Each sweep keeps its best value for the next sweep.
+
+    Returns (best_emas, final_row, all_rows). best_emas is {1: .., 2: .., 3: .., 4: ..}.
+    final_row is the stats row of the last sweep. Both are None when a sweep has no qualifying run.
+    """
+    order, fixed = cfg["order"], cfg["fixed"]
+    if not order:
+        vals = dict(fixed)
+        row = {f"ema{j}": vals[j] for j in range(1, 5)}
+        row.update(evaluate(bars, _with_emas(base, vals)))
+        return vals, row, [row]
+
+    total = sum(len(grid(*cfg["ranges"][k])) for k in order)
+    done = 0
+    current = dict(fixed)
+    all_rows, final = [], None
+    for k in order:
+        rows = []
+        for v in grid(*cfg["ranges"][k]):
+            vals = dict(current)
+            vals[k] = int(v)
+            row = {f"ema{j}": vals[j] for j in range(1, 5)}
+            row.update(evaluate(bars, _with_emas(base, vals)))
+            rows.append(row)
+            done += 1
+            if tick:
+                tick(done, total)
+        all_rows.extend(rows)
+        winner = best(rows, cfg["min_resolved"], cfg["rank_by"])
+        if winner is None:
+            return None, None, all_rows
+        current = {j: winner[f"ema{j}"] for j in range(1, 5)}
+        final = winner
+    return current, final, all_rows
+
+
+def sweep_fib(bars, base, cfg, tick=None):
+    """Stage 2. base already holds the chosen EMA set. Returns (best_row, rows)."""
+    entries, sls = grid(*cfg["entry_range"]), grid(*cfg["sl_range"])
+    total, done = len(entries) * len(sls), 0
+    rows = []
+    for e in entries:
+        for s in sls:
+            p = replace(base, fib_entry=e, fib_sl=s, rr=cfg["rr"])
+            rows.append({"entry": e, "sl": s, **evaluate(bars, p)})
+            done += 1
+            if tick:
+                tick(done, total)
+    return best(rows, cfg["min_resolved"], cfg["rank_by"]), rows

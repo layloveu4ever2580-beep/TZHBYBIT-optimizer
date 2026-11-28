@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="180" viewBox="0 0 1100 180">
+
+  <!-- Hello Kitty, left end -->
+  <g transform="translate(38,34) scale(0.9)">
+    <path d="M16 44 L18 6 L46 30 Z" fill="#ffffff" stroke="#4d3a43" stroke-width="3" stroke-linejoin="round"/>
+    <path d="M104 44 L102 6 L74 30 Z" fill="#ffffff" stroke="#4d3a43" stroke-width="3" stroke-linejoin="round"/>
+    <ellipse cx="60" cy="58" rx="46" ry="36" fill="#ffffff" stroke="#4d3a43" stroke-width="3"/>
+    <ellipse cx="88" cy="16" rx="9" ry="7" fill="#ef8fb4" stroke="#4d3a43" stroke-width="2"/>
+    <ellipse cx="103" cy="16" rx="9" ry="7" fill="#ef8fb4" stroke="#4d3a43" stroke-width="2"/>
+    <circle cx="95" cy="16" r="3.5" fill="#ef8fb4" stroke="#4d3a43" stroke-width="1.5"/>
+    <circle cx="42" cy="56" r="4.5" fill="#4d3a43"/>
+    <circle cx="78" cy="56" r="4.5" fill="#4d3a43"/>
+    <ellipse cx="60" cy="68" rx="5" ry="3.5" fill="#ffd23f" stroke="#4d3a43" stroke-width="1.2"/>
+    <path d="M24 62 L6 58 M24 68 L6 70 M96 62 L114 58 M96 68 L114 70" stroke="#4d3a43" stroke-width="2" stroke-linecap="round"/>
+  </g>
+  <!-- Hello Kitty, right end -->
+  <g transform="translate(952,34) scale(0.9)">
+    <path d="M16 44 L18 6 L46 30 Z" fill="#ffffff" stroke="#4d3a43" stroke-width="3" stroke-linejoin="round"/>
+    <path d="M104 44 L102 6 L74 30 Z" fill="#ffffff" stroke="#4d3a43" stroke-width="3" stroke-linejoin="round"/>
+    <ellipse cx="60" cy="58" rx="46" ry="36" fill="#ffffff" stroke="#4d3a43" stroke-width="3"/>
+    <ellipse cx="88" cy="16" rx="9" ry="7" fill="#ef8fb4" stroke="#4d3a43" stroke-width="2"/>
+    <ellipse cx="103" cy="16" rx="9" ry="7" fill="#ef8fb4" stroke="#4d3a43" stroke-width="2"/>
+    <circle cx="95" cy="16" r="3.5" fill="#ef8fb4" stroke="#4d3a43" stroke-width="1.5"/>
+    <circle cx="42" cy="56" r="4.5" fill="#4d3a43"/>
+    <circle cx="78" cy="56" r="4.5" fill="#4d3a43"/>
+    <ellipse cx="60" cy="68" rx="5" ry="3.5" fill="#ffd23f" stroke="#4d3a43" stroke-width="1.2"/>
+    <path d="M24 62 L6 58 M24 68 L6 70 M96 62 L114 58 M96 68 L114 70" stroke="#4d3a43" stroke-width="2" stroke-linecap="round"/>
+  </g>
+  <!-- title -->
+  <text x="330" y="92" font-family="Trebuchet MS, Segoe UI, Arial, sans-serif" font-size="58" font-weight="bold" fill="#6fb8ea">Optimizer</text>
+  <!-- bow -->
+  <g transform="translate(640,58)">
+    <path d="M22 17 L0 2 L0 32 Z" fill="#ffc4da" stroke="#ef8fb4" stroke-width="2"/>
+    <path d="M22 17 L44 2 L44 32 Z" fill="#ffc4da" stroke="#ef8fb4" stroke-width="2"/>
+    <circle cx="22" cy="17" r="6" fill="#ef8fb4"/>
+  </g>
+  <text x="330" y="130" font-family="Trebuchet MS, Segoe UI, Arial, sans-serif" font-size="21" fill="#8c6a5e">EMA and fib sweeps on Bybit perpetuals.</text>
+</svg>
