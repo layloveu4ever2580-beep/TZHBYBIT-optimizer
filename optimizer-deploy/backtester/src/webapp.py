@@ -8,6 +8,7 @@ then open http://localhost:8090 on your PC.
 import argparse
 import html
 import json
+import os
 import re
 import threading
 import time
@@ -659,6 +660,10 @@ def render(o, message="", error="", coin=None):
 
 def make_handler(port):
     allowed = {f"http://{h}:{port}" for h in LOOPBACK}
+    # Extra origins when a reverse proxy (nginx) serves the page, e.g. "http://203.0.113.5,https://opt.example.com"
+    allowed |= {o.strip() for o in os.environ.get("OPTIMIZER_ALLOWED_ORIGINS", "").split(",") if o.strip()}
+    # Extra origins when a reverse proxy (nginx) serves the page, e.g. "http://203.0.113.5,https://opt.example.com"
+    allowed |= {o.strip() for o in os.environ.get("OPTIMIZER_ALLOWED_ORIGINS", "").split(",") if o.strip()}
 
     class Handler(BaseHTTPRequestHandler):
         def _send(self, status, body):
@@ -723,6 +728,11 @@ def make_handler(port):
                 return
             form = urllib.parse.parse_qs(self.rfile.read(length).decode("utf-8", "replace"))
             route = self.path
+            if route == "/stop":
+                # Handled before the form is parsed, so a bad field elsewhere cannot block Stop.
+                JOBS.stop()
+                self._flash(message="Stop requested. The run stops after the current test.")
+                return
             try:
                 o = opt.parse(form)
             except ValueError as exc:
@@ -740,7 +750,7 @@ def make_handler(port):
                 o["symbol"] = symbol
                 opt.save(o)
                 if not JOBS.start(f"{symbol} {o['interval']}m",
-                                  lambda log, stop: _run_one(symbol, o, log)):
+                                  lambda log, stop: _run_one(symbol, o, log, stop)):
                     self._flash(error="A job is already running. Stop it first.")
                     return
                 self._flash(message=f"Started {symbol}. The progress bar shows how far it has got.")
@@ -771,9 +781,6 @@ def make_handler(port):
             elif route == "/refresh-coins":
                 count = len(symbol_choices(force=True))
                 self._flash(message=f"Coin list refreshed: {count} coins from Bybit.")
-            elif route == "/stop":
-                JOBS.stop()
-                self._flash(message="Stop requested. The job ends after the current coin.")
             else:
                 self._send(404, "Not found")
 
@@ -783,9 +790,13 @@ def make_handler(port):
     return Handler
 
 
-def _run_one(symbol, o, log):
+def _run_one(symbol, o, log, should_stop=None):
     log(f"running {symbol} at {o['interval']}m")
-    result = pipeline.run_coin(symbol, o)
+    try:
+        result = pipeline.run_coin(symbol, o, should_stop)
+    except pipeline.StopRequested:
+        log("stopped by user. Nothing was saved for this coin.")
+        return
     if result.get("status") != "ok":
         log(result["status"])
         return

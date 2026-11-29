@@ -111,10 +111,19 @@ def reset_progress(coins_total=1):
     PROGRESS.update(label="", run_done=0, run_total=1, coins_done=0, coins_total=coins_total)
 
 
-def _offset_tick(offset):
-    """Progress callback for one stage. Adds the runs of earlier stages, so the count only goes up."""
+class StopRequested(Exception):
+    """Raised inside a coin when the user presses Stop. A stopped coin is not saved."""
+
+
+def _offset_tick(offset, should_stop=None):
+    """Progress callback for one stage. Adds the runs of earlier stages, so the count only goes up.
+
+    It also checks the Stop flag after every run, so Stop takes effect within one run.
+    """
     def tick(done, total):
         PROGRESS["run_done"] = offset + done
+        if should_stop and should_stop():
+            raise StopRequested()
     return tick
 
 
@@ -143,8 +152,13 @@ def _top10(rows, o, ema):
     return out
 
 
-def run_coin(symbol, o):
-    """Run the EMA sweep, then the fib search if it is on. Returns the result dict (also saved)."""
+def run_coin(symbol, o, should_stop=None):
+    """Run the EMA sweep, then the fib search if it is on. Returns the result dict (also saved).
+
+    Raises StopRequested if should_stop() turns true during the run.
+    """
+    if should_stop and should_stop():
+        raise StopRequested()
     cfg = ema_cfg(o)
     ema_total = sum(len(sweep_run.grid(*cfg["ranges"][k])) for k in cfg["order"]) or 1
     fib_total = 0
@@ -156,7 +170,8 @@ def run_coin(symbol, o):
     bars = _bars(symbol, o)
     base = base_params(o)
     PROGRESS["label"] = f"{symbol} · testing EMAs"
-    best_emas, chosen, all_rows = sweep_run.sweep_chain(bars, base, cfg, tick=_offset_tick(0))
+    best_emas, chosen, all_rows = sweep_run.sweep_chain(bars, base, cfg,
+                                                        tick=_offset_tick(0, should_stop))
     PROGRESS["run_done"] = ema_total
     if best_emas is None:
         result = {"symbol": symbol, "interval": o["interval"], "status": "no EMA set has enough resolved trades"}
@@ -166,7 +181,8 @@ def run_coin(symbol, o):
     ema = {f"ema{j}": best_emas[j] for j in range(1, 5)}
     if o["run_fib_search"]:
         stage2_base = replace(base, ema1=ema["ema1"], ema2=ema["ema2"], ema3=ema["ema3"], ema4=ema["ema4"])
-        best_fib, fib_rows = sweep_run.sweep_fib(bars, stage2_base, fib_cfg(o), tick=_offset_tick(ema_total))
+        best_fib, fib_rows = sweep_run.sweep_fib(bars, stage2_base, fib_cfg(o),
+                                                 tick=_offset_tick(ema_total, should_stop))
         if best_fib is None:
             result = {"symbol": symbol, "interval": o["interval"], "status": "no fib set has enough resolved trades"}
             _save(result, o)
@@ -212,7 +228,8 @@ def _summary(r):
 def _merge_with_previous(path, new, o):
     """Keep the best result for the coin across all its tests, plus a history of every run.
 
-    The top level of the file is the best run. top10 is the best ten across all runs.
+    The top level of the file is the best run across all tests (the ranking board reads it).
+    top10 is the top 10 of the latest run only, so the page can show that run's own list.
     """
     key, min_res = o["rank_by"], o["min_resolved"]
     new = dict(new)
@@ -226,20 +243,7 @@ def _merge_with_previous(path, new, o):
     best = new if _score(new, key, min_res) >= _score(old, key, min_res) else old
     merged = dict(best)
     merged["runs"] = (old.get("runs") or [_summary(old)]) + new["runs"]
-
-    pool = sorted((old.get("top10") or []) + (new.get("top10") or []),
-                  key=lambda t: (t.get(key) if t.get(key) is not None else -1.0, t.get("resolved", 0)),
-                  reverse=True)
-    seen, top = set(), []
-    for t in pool:
-        ident = (t["ema1"], t["ema2"], t["ema3"], t["ema4"], t["entry"], t["sl"])
-        if ident in seen:
-            continue
-        seen.add(ident)
-        top.append(t)
-        if len(top) == TOP_N:
-            break
-    merged["top10"] = top
+    merged["top10"] = new.get("top10") or []
     return merged
 
 
@@ -308,7 +312,10 @@ def run_watchlist(o, should_stop, log):
             continue
         log(f"[{i}/{len(coins)}] {c['symbol']} (group {letter})")
         try:
-            letter_rows.append(run_coin(c["symbol"], o))
+            letter_rows.append(run_coin(c["symbol"], o, should_stop))
+        except StopRequested:
+            log("stopped by user")
+            break
         except Exception as exc:  # keep going; the error is logged for this coin
             log(f"{c['symbol']} failed: {exc}")
     if current_letter is not None and letter_rows:

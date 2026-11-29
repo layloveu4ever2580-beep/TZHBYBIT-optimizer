@@ -1,0 +1,13 @@
+[Unit]
+Description=Optimizer web page
+After=network-online.target
+
+[Service]
+User=optimizer
+WorkingDirectory=/home/optimizer/optimizer-deploy/backtester
+Environment=OPTIMIZER_ALLOWED_ORIGINS=http://YOUR_DROPLET_IP
+ExecStart=/usr/bin/python3 -m src.webapp --port 8090
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
