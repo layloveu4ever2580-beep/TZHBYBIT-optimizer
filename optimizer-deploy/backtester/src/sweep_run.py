@@ -110,6 +110,7 @@ def sweep_chain(bars, base, cfg, tick=None):
             vals = dict(current)
             vals[k] = int(v)
             row = {f"ema{j}": vals[j] for j in range(1, 5)}
+            row["stage"] = k
             row.update(evaluate(bars, _with_emas(base, vals)))
             rows.append(row)
             done += 1

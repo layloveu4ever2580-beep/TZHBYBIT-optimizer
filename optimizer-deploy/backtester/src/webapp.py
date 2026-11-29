@@ -662,8 +662,6 @@ def make_handler(port):
     allowed = {f"http://{h}:{port}" for h in LOOPBACK}
     # Extra origins when a reverse proxy (nginx) serves the page, e.g. "http://203.0.113.5,https://opt.example.com"
     allowed |= {o.strip() for o in os.environ.get("OPTIMIZER_ALLOWED_ORIGINS", "").split(",") if o.strip()}
-    # Extra origins when a reverse proxy (nginx) serves the page, e.g. "http://203.0.113.5,https://opt.example.com"
-    allowed |= {o.strip() for o in os.environ.get("OPTIMIZER_ALLOWED_ORIGINS", "").split(",") if o.strip()}
 
     class Handler(BaseHTTPRequestHandler):
         def _send(self, status, body):

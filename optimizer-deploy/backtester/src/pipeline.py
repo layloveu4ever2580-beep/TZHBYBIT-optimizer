@@ -194,7 +194,10 @@ def run_coin(symbol, o, should_stop=None):
     else:
         entry, sl, tp = o["fib_entry_start"], o["fib_sl_start"], o["fib_tp_start"]
         block = _result_block(chosen)
-        top10 = _top10(all_rows, o, best_emas)
+        # Only the last swept EMA, so an earlier sweep (for example EMA 1) cannot fill the list.
+        last = cfg["order"][-1] if cfg["order"] else None
+        last_rows = [r for r in all_rows if r.get("stage") == last] or all_rows
+        top10 = _top10(last_rows, o, best_emas)
 
     result = {
         "symbol": symbol,
@@ -226,12 +229,9 @@ def _summary(r):
 
 
 def _merge_with_previous(path, new, o):
-    """Keep the best result for the coin across all its tests, plus a history of every run.
-
-    The top level of the file is the best run across all tests (the ranking board reads it).
-    top10 is the top 10 of the latest run only, so the page can show that run's own list.
+    """The top level of the file is the latest run, so the page shows what you just ran.
+    runs keeps a short summary of every run, oldest first.
     """
-    key, min_res = o["rank_by"], o["min_resolved"]
     new = dict(new)
     new["runs"] = [_summary(new)]
     if not path.exists():
@@ -239,14 +239,8 @@ def _merge_with_previous(path, new, o):
     old = json.loads(path.read_text(encoding="utf-8"))
     if old.get("status") != "ok":
         return new
-
-    best = new if _score(new, key, min_res) >= _score(old, key, min_res) else old
-    merged = dict(best)
-    merged["runs"] = (old.get("runs") or [_summary(old)]) + new["runs"]
-    merged["top10"] = new.get("top10") or []
-    return merged
-
-
+    new["runs"] = (old.get("runs") or [_summary(old)]) + new["runs"]
+    return new
 def _save(result, o):
     folder = RESULTS / f"{o['interval']}m"
     folder.mkdir(parents=True, exist_ok=True)

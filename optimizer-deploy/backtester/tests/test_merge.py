@@ -27,19 +27,19 @@ def result(win, rows, ema1=100):
 
 
 class Merge(unittest.TestCase):
-    def test_best_result_is_kept_across_tests(self):
+    def test_latest_result_is_on_top_and_history_is_kept(self):
         o = opt.defaults()
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "TESTUSDT.json"
             first = pipeline._merge_with_previous(path, result(0.6, [row(1, 0.6)], ema1=1), o)
             path.write_text(json.dumps(first), encoding="utf-8")
             second = pipeline._merge_with_previous(path, result(0.5, [row(2, 0.5)], ema1=2), o)
-        self.assertEqual(second["ema"]["ema1"], 1)                      # the better earlier run stays on top
-        self.assertAlmostEqual(second["result"]["win_rate"], 0.6)
+        self.assertEqual(second["ema"]["ema1"], 2)                      # the latest run is on top
+        self.assertAlmostEqual(second["result"]["win_rate"], 0.5)
         self.assertEqual(len(second["runs"]), 2)                       # every run is kept as history
         self.assertEqual({t["ema1"] for t in second["top10"]}, {2})     # top 10 is the latest run only
 
-    def test_better_new_run_becomes_top_level(self):
+    def test_new_run_becomes_top_level(self):
         o = opt.defaults()
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "TESTUSDT.json"
