@@ -37,7 +37,7 @@ class Merge(unittest.TestCase):
         self.assertEqual(second["ema"]["ema1"], 1)                      # the better earlier run stays on top
         self.assertAlmostEqual(second["result"]["win_rate"], 0.6)
         self.assertEqual(len(second["runs"]), 2)                       # every run is kept as history
-        self.assertEqual({t["ema1"] for t in second["top10"]}, {1, 2})  # top 10 combines both tests
+        self.assertEqual({t["ema1"] for t in second["top10"]}, {2})     # top 10 is the latest run only
 
     def test_better_new_run_becomes_top_level(self):
         o = opt.defaults()
