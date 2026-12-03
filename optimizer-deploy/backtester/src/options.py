@@ -51,11 +51,40 @@ FIELDS = [
     ("sl_min", "float", -0.01, "Fib stop loss search, from"),
     ("sl_max", "float", -1.99, "Fib stop loss search, to"),
     ("sl_step", "float", -0.01, "Fib stop loss search, step"),
+    # Goal, search style and size limit (Optimize page)
+    ("rank_dir", "select", "max", "Goal"),
+    ("search_mode", "select", "chain", "How to search the EMAs"),
+    ("dedup", "bool", True, "Skip reordered duplicates (all-together search)"),
+    ("combo_cap", "int", 20000, "Test cap (a run above this is refused)"),
+    # Run behaviour and notifications (Settings page)
+    ("apply_best", "bool", False, "When a coin run ends, put its best values into the fixed fields"),
+    ("sound", "bool", True, "Ring a chime when a run finishes"),
+    ("volume", "float", 0.6, "Volume, 0 to 1"),
+    ("repeat", "int", 2, "Chime repeats, 1 to 5"),
+    # Trade sizing for the monthly report (Monthly page)
+    ("trade_amount", "float", 100.0, "Trade amount, USD"),
+    ("leverage", "float", 1.0, "Leverage used for sizing"),
 ]
+
+# Fields that live on the Settings and Monthly pages, so the Optimize form does not post them.
+SETTINGS_FIELDS = ["apply_best", "sound", "volume", "repeat"]
+MONTHLY_FIELDS = ["trade_amount", "leverage"]
+OPTIMIZE_FIELDS = [name for name, _, _, _ in FIELDS if name not in SETTINGS_FIELDS + MONTHLY_FIELDS]
 
 SELECTS = {
     "interval": ["15", "30", "60", "120"],
-    "rank_by": ["win_rate", "expectancy_r"],
+    "rank_by": ["win_rate", "expectancy_r", "expectancy_gross", "wins", "losses", "resolved", "live"],
+    "rank_dir": ["max", "min"],
+    "search_mode": ["chain", "grid"],
+}
+
+# Words shown in a drop-down in place of the stored value.
+SELECT_LABELS = {
+    "rank_by": {"win_rate": "Win rate", "expectancy_r": "Expectancy R (after fees if on)",
+                "expectancy_gross": "Expectancy R (before fees)", "wins": "Wins", "losses": "Losses",
+                "resolved": "Resolved trades", "live": "Live trades"},
+    "rank_dir": {"max": "Highest", "min": "Lowest"},
+    "search_mode": {"chain": "One EMA at a time, in order", "grid": "All swept EMAs together"},
 }
 
 LIMITS = {"int": (1, 5000), "float": (-10.0, 10.0)}
@@ -65,13 +94,16 @@ def defaults():
     return {name: default for name, _, default, _ in FIELDS}
 
 
-def parse(form):
+def parse(form, names=None):
     """Turn posted form values (dict of str to list of str) into typed options.
 
+    names limits the parse to those fields; every other option keeps its saved value.
     Checkboxes that are missing from the form mean False. Raises ValueError with a readable message.
     """
-    out = {}
+    out = load() if names is not None else {}
     for name, kind, default, label in FIELDS:
+        if names is not None and name not in names:
+            continue
         raw = form.get(name, [""])[0]
         if kind == "bool":
             out[name] = name in form
@@ -115,6 +147,16 @@ def validate(o):
         raise ValueError("Fee cannot be negative")
     if o["min_resolved"] < 1:
         raise ValueError("Minimum resolved trades must be at least 1")
+    if o["combo_cap"] < 1:
+        raise ValueError("The test cap must be at least 1")
+    if not 0 <= o["volume"] <= 1:
+        raise ValueError("Volume must be between 0 and 1")
+    if not 1 <= o["repeat"] <= 5:
+        raise ValueError("Chime repeats must be between 1 and 5")
+    if o["trade_amount"] <= 0:
+        raise ValueError("Trade amount must be above 0")
+    if o["leverage"] <= 0:
+        raise ValueError("Leverage must be above 0")
     for key in ("session_start", "session_end"):
         if len(o[key]) != 4 or not o[key].isdigit():
             raise ValueError(f"{key} must be HHMM, for example 0800")

@@ -53,6 +53,9 @@ class Trade:
     fill_bar: int = None
     close_bar: int = None
     outcome: str = "pending"      # pending, open, win, loss, cancelled
+    setup_bar: int = None         # the setup candle the swing was measured from
+    swing_from: float = None      # fib 0 (low of the setup candle for a long)
+    swing_to: float = None        # fib 1 (the confirmation candle's extreme)
 
 
 @dataclass
@@ -196,6 +199,7 @@ def run(bars, p):
                 entry=buy.low + rng * p.fib_entry,
                 tp=buy.low + rng * fib_tp,
                 sl=buy.low + rng * p.fib_sl,
+                setup_bar=buy.idx, swing_from=buy.low, swing_to=b.h,
             )
             trades.append(trade)
             live.append(trade)
@@ -208,6 +212,7 @@ def run(bars, p):
                 entry=sell.high - rng * p.fib_entry,
                 tp=sell.high - rng * fib_tp,
                 sl=sell.high - rng * p.fib_sl,
+                setup_bar=sell.idx, swing_from=sell.high, swing_to=b.l,
             )
             trades.append(trade)
             live.append(trade)

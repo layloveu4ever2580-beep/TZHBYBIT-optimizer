@@ -10,9 +10,14 @@ from src import webapp  # noqa: E402
 
 class Page(unittest.TestCase):
     def test_every_option_appears_once(self):
-        html = webapp.render(opt.defaults())
-        for name, _, _, _ in opt.FIELDS:
-            self.assertEqual(html.count(f'name="{name}"'), 1, name)
+        pages_for = [(webapp.render(opt.defaults()), opt.OPTIMIZE_FIELDS),
+                     (webapp.render_settings(opt.defaults()), opt.SETTINGS_FIELDS),
+                     (webapp.render_monthly(opt.defaults()), opt.MONTHLY_FIELDS)]
+        for html, names in pages_for:
+            for name in names:
+                self.assertEqual(html.count(f'name="{name}"'), 1, name)
+        every = {n for n, _, _, _ in opt.FIELDS}
+        self.assertEqual(every, set(opt.OPTIMIZE_FIELDS) | set(opt.SETTINGS_FIELDS) | set(opt.MONTHLY_FIELDS))
 
     def test_every_group_field_exists(self):
         names = {n for n, _, _, _ in opt.FIELDS}
