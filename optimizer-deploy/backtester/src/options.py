@@ -72,7 +72,7 @@ MONTHLY_FIELDS = ["trade_amount", "leverage"]
 OPTIMIZE_FIELDS = [name for name, _, _, _ in FIELDS if name not in SETTINGS_FIELDS + MONTHLY_FIELDS]
 
 SELECTS = {
-    "interval": ["15", "30", "60", "120"],
+    "interval": ["15", "30", "60", "120", "180", "240"],
     "rank_by": ["win_rate", "expectancy_r", "expectancy_gross", "wins", "losses", "resolved", "live"],
     "rank_dir": ["max", "min"],
     "search_mode": ["chain", "grid"],
