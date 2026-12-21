@@ -90,7 +90,7 @@ def summarise(rows):
 
 
 def _saved_result(symbol, o):
-    path = pipeline.RESULTS / f"{o['interval']}m" / f"{symbol}.json"
+    path = pipeline.result_dir(o) / f"{symbol}.json"
     if not path.exists():
         return None
     data = json.loads(path.read_text(encoding="utf-8"))
