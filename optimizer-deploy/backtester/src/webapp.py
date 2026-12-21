@@ -39,7 +39,7 @@ SYMBOL_RE = re.compile(r"^[A-Z0-9]{2,20}USDT$")
 
 # Option groups shown as cards on the page. Field names must match options.FIELDS.
 GROUPS = [
-    ("Coin and timeframe", "☁", ["symbol", "interval", "min_resolved", "rank_by", "rank_dir"]),
+    ("Coin and timeframe", "☁", ["exchange", "symbol", "interval", "min_resolved", "rank_by", "rank_dir"]),
     ("Reward and fees", "🎀", ["rr", "fees", "fee_percent"]),
     ("Session and dates", "🌙", ["session", "session_start", "session_end", "date_start", "date_end"]),
     ("Fix or sweep each EMA", "📌", ["fix_ema1", "fixed_ema1", "fix_ema2", "ema2", "fix_ema3", "ema3",
@@ -276,23 +276,24 @@ def _watchlist_symbols():
         return []
 
 
-def symbol_choices(force=False):
-    """All Bybit USDT perpetuals, alphabetical. Cached for an hour unless force is set."""
+def symbol_choices(o, force=False):
+    """All USDT perpetuals on the chosen exchange, alphabetical. Cached for an hour unless force is set."""
     now = time.time()
-    if not force and SYMBOL_CACHE["symbols"] and now - SYMBOL_CACHE["at"] < SYMBOL_TTL:
+    ex = o.get("exchange", "bybit")
+    if not force and SYMBOL_CACHE.get("exchange") == ex and SYMBOL_CACHE["symbols"] and now - SYMBOL_CACHE["at"] < SYMBOL_TTL:
         return SYMBOL_CACHE["symbols"]
     try:
-        symbols = bybit_data.list_usdt_perp_symbols()
+        symbols = pipeline.source(o).list_usdt_perp_symbols()
     except Exception:
         symbols = []
     if symbols:
-        SYMBOL_CACHE.update(at=now, symbols=symbols)
+        SYMBOL_CACHE.update(at=now, symbols=symbols, exchange=ex)
         return symbols
-    return _watchlist_symbols()
+    return _watchlist_symbols() if ex == "bybit" else []
 
 
 def _rows(o):
-    folder = pipeline.RESULTS / f"{o['interval']}m"
+    folder = pipeline.result_dir(o)
     rows = []
     if folder.exists():
         for p in folder.glob("*.json"):
@@ -318,7 +319,7 @@ def _field_html(name, o, labels):
     kind, label = labels[name]
     val = o[name]
     if name == "symbol":
-        choices = sorted(symbol_choices())
+        choices = sorted(symbol_choices(o))
         if val and val not in choices:
             choices = sorted(set(choices) | {val})
         opts = "".join(
@@ -669,14 +670,19 @@ def _leverage_card():
         return ""
     sym = html.escape(LEVERAGE["symbol"])
     mx, mn = LEVERAGE["max"], LEVERAGE["min"]
-    if mx >= LEVERAGE_MIN:
+    no_lev = mx is None  # Binance does not publish leverage without a key
+    if no_lev:
+        mx = 0.0
+    if no_lev:
+        lev_verdict = "is not shown by Binance without an API key"
+    elif mx >= LEVERAGE_MIN:
         lev_verdict = f"meets the {LEVERAGE_MIN:g}x minimum"
     else:
         lev_verdict = f"is below the {LEVERAGE_MIN:g}x minimum"
     hist_text, _ = history_verdict(LEVERAGE.get("first_candle"), int(time.time() * 1000))
     return (
         '<section class="card lev-card"><h2><span>📏</span>' f"Leverage and history for {sym}</h2>"
-        f'<p class="lev">{mx:g}x</p>'
+        f'<p class="lev">{"n/a" if no_lev else format(mx, "g") + "x"}</p>'
         f'<p class="bar-text">Max leverage {lev_verdict}. Min {mn:g}x · step {html.escape(str(LEVERAGE["step"]))}x '
         f'· status {html.escape(LEVERAGE["status"])}</p>'
         f'<p class="bar-text">{html.escape(hist_text)}</p></section>'
@@ -698,7 +704,7 @@ def _top10_section(o, coin):
     if not coin:
         body = '<p class="empty">Run a coin to see its top 10 here.</p>'
         return f'<section class="card" style="grid-column: 1 / -1;">{head.format("no coin yet")}{body}</section>'
-    path = pipeline.RESULTS / f"{o['interval']}m" / f"{coin}.json"
+    path = pipeline.result_dir(o) / f"{coin}.json"
     title = html.escape(coin)
     if not path.exists():
         body = f'<p class="empty">No saved results for {title} at {o["interval"]}m yet.</p>'
@@ -1034,8 +1040,9 @@ def make_handler(port):
                 o["symbol"] = symbol
                 opt.save(o)  # keep the coin and checkboxes on the page after the check
                 try:
-                    info = bybit_data.get_max_leverage(symbol)
-                    info["first_candle"] = bybit_data.get_first_candle_ms(symbol, info["launch"])
+                    src = pipeline.source(o)
+                    info = src.get_max_leverage(symbol)
+                    info["first_candle"] = src.get_first_candle_ms(symbol, info["launch"])
                 except Exception as exc:
                     LEVERAGE.clear()
                     self._flash(error=f"Leverage check failed for {symbol}: {exc}")
@@ -1044,8 +1051,8 @@ def make_handler(port):
                 LEVERAGE.update(info)
                 self._flash(message=f"Checked leverage and history for {symbol}.")
             elif route == "/refresh-coins":
-                count = len(symbol_choices(force=True))
-                self._flash(message=f"Coin list refreshed: {count} coins from Bybit.")
+                count = len(symbol_choices(o, force=True))
+                self._flash(message=f"Coin list refreshed: {count} coins from {o['exchange'].title()}.")
             else:
                 self._send(404, "Not found")
 

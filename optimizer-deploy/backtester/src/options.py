@@ -9,7 +9,8 @@ OPTIONS_PATH = Path("data/options.json")
 
 # (name, type, default, label). Types: text, int, float, bool, select (choices in SELECTS).
 FIELDS = [
-    ("symbol", "text", "AVNTUSDT", "Coin (Bybit perpetual, for a single run)"),
+    ("exchange", "select", "bybit", "Exchange"),
+    ("symbol", "text", "AVNTUSDT", "Coin (perpetual, for a single run)"),
     ("interval", "select", "30", "Timeframe, minutes"),
     ("rr", "float", 2.0, "Reward to risk, kept fixed"),
     ("fees", "bool", False, "Include trading fees in expectancy"),
@@ -72,6 +73,7 @@ MONTHLY_FIELDS = ["trade_amount", "leverage"]
 OPTIMIZE_FIELDS = [name for name, _, _, _ in FIELDS if name not in SETTINGS_FIELDS + MONTHLY_FIELDS]
 
 SELECTS = {
+    "exchange": ["bybit", "binance"],
     "interval": ["15", "30", "60", "120", "180", "240"],
     "rank_by": ["win_rate", "expectancy_r", "expectancy_gross", "wins", "losses", "resolved", "live"],
     "rank_dir": ["max", "min"],
@@ -80,6 +82,7 @@ SELECTS = {
 
 # Words shown in a drop-down in place of the stored value.
 SELECT_LABELS = {
+    "exchange": {"bybit": "Bybit", "binance": "Binance"},
     "rank_by": {"win_rate": "Win rate", "expectancy_r": "Expectancy R (after fees if on)",
                 "expectancy_gross": "Expectancy R (before fees)", "wins": "Wins", "losses": "Losses",
                 "resolved": "Resolved trades", "live": "Live trades"},

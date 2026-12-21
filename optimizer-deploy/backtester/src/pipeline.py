@@ -13,7 +13,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from src import bybit_data, reports, sweep_run
+from src import binance_data, bybit_data, reports, sweep_run
 from src.strategy import Params
 
 HCM = timezone(timedelta(hours=7))
@@ -120,10 +120,20 @@ def check_plan(o):
     return plan
 
 
+def source(o):
+    """The candle source for the chosen exchange."""
+    return binance_data if o.get("exchange") == "binance" else bybit_data
+
+
+def result_dir(o):
+    """Folder for saved results. Binance gets its own, so the two exchanges never overwrite each other."""
+    return RESULTS / (f"{o['interval']}m-binance" if o.get("exchange") == "binance" else f"{o['interval']}m")
+
+
 def _bars(symbol, o):
     warm = hcm_ms(o["date_start"]) - WARMUP_DAYS * DAY_MS
     now = int(time.time() * 1000)
-    return bybit_data.cached(symbol, warm, now, interval=o["interval"])
+    return source(o).cached(symbol, warm, now, interval=o["interval"])
 
 
 def _result_block(row):
@@ -469,7 +479,7 @@ def _merge_with_previous(path, new, o):
     new["runs"] = (old.get("runs") or [_summary(old)]) + new["runs"]
     return new
 def _save(result, o):
-    folder = RESULTS / f"{o['interval']}m"
+    folder = result_dir(o)
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{result['symbol']}.json"
     if result.get("status") == "ok":
@@ -514,8 +524,11 @@ def _letter_report(letter, rows, o):
 
 def run_watchlist(o, should_stop, log):
     """Run every coin in watchlist order. Skips coins already done. Writes a report per letter."""
-    coins = load_watchlist()
-    folder = RESULTS / f"{o['interval']}m"
+    if o.get("exchange") == "binance":
+        coins = [{"symbol": s, "group": s[0] if s[0].isalpha() else "#"} for s in binance_data.list_usdt_perp_symbols()]
+    else:
+        coins = load_watchlist()
+    folder = result_dir(o)
     reset_progress(coins_total=len(coins))
     current_letter, letter_rows = None, []
     for i, c in enumerate(coins, 1):
