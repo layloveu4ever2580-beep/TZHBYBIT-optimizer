@@ -47,6 +47,9 @@ def base_params(o):
         end_ms=hcm_ms(o["date_end"]),
         fees=o["fees"],
         fee_rate=o["fee_percent"] / 100,
+        use_adx=o["use_adx"],
+        adx_len=o["adx_len"],
+        adx_min=o["adx_min"],
     )
 
 

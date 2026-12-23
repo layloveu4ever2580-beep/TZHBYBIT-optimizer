@@ -132,5 +132,31 @@ class Tracker(unittest.TestCase):
         self.assertLess(s_fee["expectancy_r"], s_gross["expectancy_r"])
 
 
+class AdxFilter(unittest.TestCase):
+    def test_flat_market_adx_is_zero(self):
+        bars = [Bar(t=i * 1_800_000, o=10.0, h=10.0, l=10.0, c=10.0) for i in range(60)]
+        vals = st.adx([b.h for b in bars], [b.l for b in bars], [b.c for b in bars], 14)
+        self.assertIsNone(vals[20])
+        self.assertEqual(vals[-1], 0.0)
+
+    def test_trend_adx_is_above_25(self):
+        bars = [Bar(t=i * 1_800_000, o=10.0 + i, h=11.0 + i, l=9.0 + i, c=10.5 + i)
+                for i in range(80)]
+        vals = st.adx([b.h for b in bars], [b.l for b in bars], [b.c for b in bars], 14)
+        self.assertIsNotNone(vals[-1])
+        self.assertGreater(vals[-1], 25.0)
+
+    def test_adx_blocks_setup_and_confirmation(self):
+        setup = Bar(t=0, o=10.0, h=12.0, l=11.0, c=11.5)
+        confirm = Bar(t=1, o=11.5, h=13.0, l=11.5, c=12.5)
+        s = st._Side()
+        st._step_buy(s, setup, 0, 10.0, True, False)
+        self.assertFalse(s.active)
+        st._step_buy(s, setup, 0, 10.0, True, True)
+        self.assertTrue(s.active)
+        self.assertFalse(st._step_buy(s, confirm, 1, 10.0, True, False))
+        self.assertTrue(st._step_buy(s, confirm, 1, 10.0, True, True))
+
+
 if __name__ == "__main__":
     unittest.main()

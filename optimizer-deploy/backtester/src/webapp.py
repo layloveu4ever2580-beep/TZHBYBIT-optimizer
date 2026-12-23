@@ -41,7 +41,7 @@ SYMBOL_RE = re.compile(r"^[A-Z0-9]{2,20}USDT$")
 GROUPS = [
     ("Coin and timeframe", "☁", ["exchange", "symbol", "interval", "min_resolved", "rank_by", "rank_dir"]),
     ("Reward and fees", "🎀", ["rr", "fees", "fee_percent"]),
-    ("Session and dates", "🌙", ["session", "session_start", "session_end", "date_start", "date_end"]),
+    ("Session and dates", "🌙", ["session", "session_start", "session_end", "date_start", "date_end", "use_adx", "adx_len", "adx_min"]),
     ("Fix or sweep each EMA", "📌", ["fix_ema1", "fixed_ema1", "fix_ema2", "ema2", "fix_ema3", "ema3",
                                     "fix_ema4", "ema4_during_a"]),
     ("Search style", "🧭", ["search_mode", "dedup", "combo_cap"]),

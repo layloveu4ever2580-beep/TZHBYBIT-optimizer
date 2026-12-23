@@ -1,0 +1,784 @@
+//@version=6
+// commission_value 0.055% ≈ Bybit USDT-perp taker fee (conservative: charged on
+// every entry AND exit). slippage 2 ticks models real fill drift. Together these
+// make the backtest's net profit / win rate reflect live costs instead of ideal
+// zero-cost fills. Adjust to your actual fee tier if you're a maker/VIP.
+// pyramiding=50 -> many trades may be open at the same time (continuous entries).
+// max_labels_count / max_lines_count raised to 500 so the numbered trade labels
+// (section 8.5) stay on the chart instead of being auto-pruned.
+//
+// ⚠️ READ THIS ABOUT RESULTS ⚠️
+// TradingView strategies hold ONE NET POSITION per symbol. There is no hedging
+// mode. `pyramiding` only stacks entries in the SAME direction. A confirmed
+// SHORT while longs are open will close the whole open long stack (and vice
+// versa), regardless of unique from_entry ids — unique ids isolate the exit
+// ORDERS, not the positions. That means the built-in Strategy Tester's win rate,
+// profit factor and PnL DO NOT describe this strategy's fib brackets: winners
+// get truncated by opposite signals long before take profit is reached.
+//
+// Section 8.5 below is therefore the source of truth. It is an independent
+// tracker that ignores the backtest engine completely and resolves every
+// confirmed signal from its OWN fib levels using nothing but price touches:
+//   pending -> filled when price touches the fib entry
+//   filled  -> WIN when the fib TP is touched first, LOSS when the fib SL is
+//              touched first
+// The on-chart numbered labels and the section 9 results box are both driven by
+// that tracker, so they show the real win/loss/win-rate/R:R of the fib setup.
+strategy("4 EMA Fib Strategy (With Presets + Webhooks)", overlay=true, initial_capital=1000, default_qty_type=strategy.cash, default_qty_value=50, currency=currency.USD, pyramiding=50, commission_type=strategy.commission.percent, commission_value=0.055, slippage=2, max_labels_count=500, max_lines_count=500)
+
+// -----------------------------------------------------------------------------
+// 1. PRESETS & INPUTS
+// -----------------------------------------------------------------------------
+grp_preset = "🔴 1. STRATEGY PRESETS 🔴"
+selected_preset = input.string("Custom (Use Settings Below)", "Select Preset Profile", options=["Custom (Use Settings Below)", "Preset 1: Aggressive (Scalp)", "Preset 2: Balanced (Day)", "Preset 3: Conservative (Swing)", "Preset 4: Fast Scalp", "Preset 5: Trend Rider", "Preset 6: Wide Swing", "Preset 7: Micro Scalp", "Preset 8: Slow Trend", "Preset 9", "Preset 10", "Preset 11", "Preset 12", "Preset 13", "Preset 14", "Preset 15"], group=grp_preset)
+
+// --- EMA SETTINGS (CUSTOM) ---
+grp_ema = "2. EMA Settings (Custom)"
+in_len1 = input.int(20, "EMA 1 Length", group=grp_ema)
+in_len2 = input.int(50, "EMA 2 Length", group=grp_ema)
+in_len3 = input.int(100, "EMA 3 Length", group=grp_ema)
+in_len4 = input.int(200, "EMA 4 Length", group=grp_ema)
+
+// --- FIBONACCI SETTINGS (CUSTOM) ---
+grp_fib = "3. Fibonacci Settings (Custom)"
+in_fib_entry = input.float(0.786, "Entry Level (Fib)", group=grp_fib, step=0.01)
+in_fib_tp    = input.float(1.638, "Take Profit Level (Fib)", group=grp_fib, step=0.01)
+in_fib_sl    = input.float(-0.315, "Stop Loss Level (Fib)", group=grp_fib, step=0.01)
+
+// --- ADX TREND STRENGTH FILTER ---
+grp_adx = "4. ADX Filter"
+use_adx_filter = input.bool(true, "Enable ADX Filter", group=grp_adx, tooltip="Only take setups when ADX is at or above the minimum. ADX measures trend strength, not direction.")
+in_adx_len = input.int(14, "ADX Length", minval=1, group=grp_adx)
+in_adx_min = input.float(25.0, "Minimum ADX", minval=0, step=1, group=grp_adx)
+
+// --- SESSION TIME FILTER ---
+grp_time = "Session Time Filter"
+use_time = input.bool(true, "Enable Session Filter", group=grp_time)
+time_session = input.session("0800-2100", "Trading Session", group=grp_time)
+time_zone = input.string("Asia/Ho_Chi_Minh", "Timezone", group=grp_time)
+
+// --- BACKTESTING DATE RANGE ---
+grp_backtest = "Backtesting Date Range"
+use_date_filter = input.bool(true, "Filter by Date Range", group=grp_backtest)
+start_time = input.time(timestamp("01 Jan 2024 00:00"), "Start Date", group=grp_backtest)
+end_time   = input.time(timestamp("01 Jan 2030 00:00"), "End Date", group=grp_backtest)
+
+// --- POSITION SIZING ---
+grp_pos = "Position Sizing"
+leverage = input.int(1, "Leverage (x)", minval=1, maxval=100, group=grp_pos)
+trade_amt = input.float(50.0, "Fixed Trade Amount ($)", minval=1.0, group=grp_pos)
+
+grp_alert = "Notifications"
+use_alerts = input.bool(true, "Enable Pop-up Alerts", group=grp_alert)
+
+// --- WEBHOOK SETTINGS ---
+grp_webhook = "🚀 Webhook Settings 🚀"
+enable_webhooks = input.bool(true, "Enable Webhook Alerts", group=grp_webhook, tooltip="Send trade signals to your trading bot via webhook")
+
+// --- OPTIMIZER HANDSHAKE ---
+// Does nothing to the strategy. The StratOptimizer extension writes a new number
+// here alongside every parameter combination it tests, and the RUN row in the
+// section 9 results box echoes it back. That gives the extension proof that the
+// numbers it just read belong to the combination it just wrote, instead of being
+// the previous combination's values from before TradingView recalculated. Without
+// it the extension has to sit through a fixed delay on every single combination
+// and hope that was long enough.
+grp_opt = "Optimizer"
+in_run_id = input.int(0, "Optimizer Run ID", group=grp_opt, tooltip="Leave at 0. Written automatically by the StratOptimizer extension so it can tell fresh results from stale ones.")
+
+// -----------------------------------------------------------------------------
+// 2. PRESET LOGIC (OVERRIDES)
+//
+// All eight came out of optimizer sweeps and all eight land at roughly 3:1 R:R,
+// so they are not risk-profile variants — they differ in *where* the ribbon sits
+// and therefore in how often a setup appears at all. Read section 9's RESOLVED
+// and LIVE / CANC cells before comparing WIN % between two presets: a rate over
+// a handful of resolved trades says much less than the same rate over hundreds.
+//
+// A note on the names. They date from an earlier set of values and no longer
+// describe these ones — "Fast Scalp" (206/400/500/675) is slower off the mark
+// than "Aggressive (Scalp)" (21/28/720/880), and "Micro Scalp" has the slowest
+// first EMA of the lot at 241. Kept as-is only because renaming them would
+// invalidate every stored optimizer report keyed on the old MODE strings.
+// -----------------------------------------------------------------------------
+int calc_len1 = in_len1
+int calc_len2 = in_len2
+int calc_len3 = in_len3
+int calc_len4 = in_len4
+float calc_fib_entry = in_fib_entry
+float calc_fib_tp = in_fib_tp
+float calc_fib_sl = in_fib_sl
+
+
+if selected_preset == "Preset 1: Aggressive (Scalp)"
+    calc_len1 := 21    
+    calc_len2 := 28
+    calc_len3 := 720
+    calc_len4 := 880
+    calc_fib_entry := 0.916
+    calc_fib_tp := 8.526
+    calc_fib_sl := -1.565
+
+else if selected_preset == "Preset 2: Balanced (Day)"
+    calc_len1 := 58
+    calc_len2 := 65
+    calc_len3 := 200
+    calc_len4 := 730
+    calc_fib_entry := 0.846
+    calc_fib_tp := 7.626
+    calc_fib_sl := -1.375
+
+else if selected_preset == "Preset 3: Conservative (Swing)"
+    calc_len1 := 210
+    calc_len2 := 300
+    calc_len3 := 400
+    calc_len4 := 700
+    calc_fib_entry := 0.746
+    calc_fib_tp := 7.798
+    calc_fib_sl := -1.538
+
+else if selected_preset == "Preset 4: Fast Scalp"
+    calc_len1 := 206
+    calc_len2 := 400
+    calc_len3 := 500
+    calc_len4 := 675
+    calc_fib_entry := 0.596
+    calc_fib_tp := 7.708
+    calc_fib_sl := -1.688
+
+else if selected_preset == "Preset 5: Trend Rider"
+    calc_len1 := 205
+    calc_len2 := 300
+    calc_len3 := 700
+    calc_len4 := 1600
+    calc_fib_entry := 0.756
+    calc_fib_tp := 7.498
+    calc_fib_sl := -1.468
+
+else if selected_preset == "Preset 6: Wide Swing"
+    calc_len1 := 199
+    calc_len2 := 300    
+    calc_len3 := 400
+    calc_len4 := 786
+    calc_fib_entry := 0.695
+    calc_fib_tp := 7.078
+    calc_fib_sl := -1.408
+
+else if selected_preset == "Preset 7: Micro Scalp"
+    calc_len1 := 241
+    calc_len2 := 270
+    calc_len3 := 400
+    calc_len4 := 535
+    calc_fib_entry := 0.936
+    calc_fib_tp := 8.988
+    calc_fib_sl := -1.615
+
+else if selected_preset == "Preset 8: Slow Trend"
+    calc_len1 := 167
+    calc_len2 := 266
+    calc_len3 := 800
+    calc_len4 := 1040
+    calc_fib_entry := 0.876
+    calc_fib_tp := 7.898
+    calc_fib_sl := -1.418
+
+// Presets 9-15: PLACEHOLDERS. They hold the same numbers as the Custom
+// defaults until you replace them with your own optimizer results.
+else if selected_preset == "Preset 9"
+    calc_len1 := 20
+    calc_len2 := 50
+    calc_len3 := 100
+    calc_len4 := 200
+    calc_fib_entry := 0.786
+    calc_fib_tp := 1.638
+    calc_fib_sl := -0.315
+
+else if selected_preset == "Preset 10"
+    calc_len1 := 20
+    calc_len2 := 50
+    calc_len3 := 100
+    calc_len4 := 200
+    calc_fib_entry := 0.786
+    calc_fib_tp := 1.638
+    calc_fib_sl := -0.315
+
+else if selected_preset == "Preset 11"
+    calc_len1 := 20
+    calc_len2 := 50
+    calc_len3 := 100
+    calc_len4 := 200
+    calc_fib_entry := 0.786
+    calc_fib_tp := 1.638
+    calc_fib_sl := -0.315
+
+else if selected_preset == "Preset 12"
+    calc_len1 := 20
+    calc_len2 := 50
+    calc_len3 := 100
+    calc_len4 := 200
+    calc_fib_entry := 0.786
+    calc_fib_tp := 1.638
+    calc_fib_sl := -0.315
+
+else if selected_preset == "Preset 13"
+    calc_len1 := 20
+    calc_len2 := 50
+    calc_len3 := 100
+    calc_len4 := 200
+    calc_fib_entry := 0.786
+    calc_fib_tp := 1.638
+    calc_fib_sl := -0.315
+
+else if selected_preset == "Preset 14"
+    calc_len1 := 20
+    calc_len2 := 50
+    calc_len3 := 100
+    calc_len4 := 200
+    calc_fib_entry := 0.786
+    calc_fib_tp := 1.638
+    calc_fib_sl := -0.315
+
+else if selected_preset == "Preset 15"
+    calc_len1 := 20
+    calc_len2 := 50
+    calc_len3 := 100
+    calc_len4 := 200
+    calc_fib_entry := 0.786
+    calc_fib_tp := 1.638
+    calc_fib_sl := -0.315
+
+// -----------------------------------------------------------------------------
+// 3. LOGIC CALCULATIONS
+// -----------------------------------------------------------------------------
+in_session = not use_time or not na(time(timeframe.period, time_session, time_zone))
+in_date_range = not use_date_filter or (time >= start_time and time <= end_time)
+
+ema1 = ta.ema(close, calc_len1)
+ema2 = ta.ema(close, calc_len2)
+ema3 = ta.ema(close, calc_len3)
+ema4 = ta.ema(close, calc_len4)
+
+plot(ema1, color=color.yellow, title="EMA 1")
+plot(ema2, color=color.orange, title="EMA 2")
+plot(ema3, color=color.red, title="EMA 3")
+plot(ema4, color=color.maroon, title="EMA 4")
+
+float max_ema = math.max(ema1, ema2, ema3, ema4)
+float min_ema = math.min(ema1, ema2, ema3, ema4)
+
+[di_plus, di_minus, adx_value] = ta.dmi(in_adx_len, in_adx_len)
+bool adx_ok = not use_adx_filter or (adx_value >= in_adx_min)
+plot(adx_value, "ADX", display=display.data_window)
+
+bool is_green = close > open
+bool is_red = close < open
+
+// -----------------------------------------------------------------------------
+// 4. STATE VARIABLES
+// -----------------------------------------------------------------------------
+var bool buy_setup_active = false
+var bool awaiting_buy_reset = true
+var bool hard_lock_buy = false
+var float buy_setup_high = 0.0
+var float buy_setup_low = 0.0
+var int buy_setup_index = 0
+
+var bool sell_setup_active = false
+var bool awaiting_sell_reset = true
+var bool hard_lock_sell = false
+var float sell_setup_high = 0.0
+var float sell_setup_low = 0.0
+var int sell_setup_index = 0
+
+var float pending_buy_tp = na
+var float pending_sell_tp = na
+
+// Track the most recent pending limit-order IDs for smart cancellation
+var string dynamic_long_id = na
+var string dynamic_short_id = na
+
+// -----------------------------------------------------------------------------
+// 5. SMART CANCELLATION
+// -----------------------------------------------------------------------------
+if strategy.position_size == 0
+    if not na(pending_buy_tp) and high >= pending_buy_tp
+        if not na(dynamic_long_id)
+            strategy.cancel(dynamic_long_id)
+        pending_buy_tp := na
+        label.new(bar_index, high, "Cancelled\n(Target Hit)", color=color.gray, textcolor=color.white, style=label.style_label_down, size=size.tiny)
+    if not na(pending_sell_tp) and low <= pending_sell_tp
+        if not na(dynamic_short_id)
+            strategy.cancel(dynamic_short_id)
+        pending_sell_tp := na
+        label.new(bar_index, low, "Cancelled\n(Target Hit)", color=color.gray, textcolor=color.white, style=label.style_label_up, size=size.tiny)
+
+if strategy.position_size != 0
+    pending_buy_tp := na
+    pending_sell_tp := na
+
+// -----------------------------------------------------------------------------
+// 6. BUY LOGIC
+// -----------------------------------------------------------------------------
+bool is_above_all = (low > max_ema) and is_green and adx_ok
+
+if hard_lock_buy
+    if low <= max_ema
+        hard_lock_buy := false
+        awaiting_buy_reset := true
+        buy_setup_active := false
+else
+    if not awaiting_buy_reset
+        if (low <= max_ema) or (close < buy_setup_low)
+            awaiting_buy_reset := true
+    if buy_setup_active
+        if low <= max_ema
+            buy_setup_active := false
+            awaiting_buy_reset := true
+        else if close < buy_setup_low
+            buy_setup_active := false
+            awaiting_buy_reset := true
+
+bool new_buy_signal = is_above_all and not buy_setup_active and awaiting_buy_reset and not hard_lock_buy
+
+if new_buy_signal
+    if use_alerts and not enable_webhooks
+        alert("Bullish Setup Detected at " + str.tostring(close), alert.freq_once_per_bar_close)
+    buy_setup_active := true
+    buy_setup_high := high
+    buy_setup_low := low
+    buy_setup_index := bar_index
+    awaiting_buy_reset := false
+
+bool buy_confirmed = false
+if buy_setup_active and bar_index > buy_setup_index
+    if close > buy_setup_high and is_above_all
+        if in_session and in_date_range
+            buy_confirmed := true
+            buy_setup_active := false
+            hard_lock_buy := true
+            if use_alerts and not enable_webhooks
+                alert("LONG CONFIRMED. Entering Limit Order. Price: " + str.tostring(close), alert.freq_once_per_bar_close)
+        else
+            buy_setup_active := false
+            hard_lock_buy := true
+
+// -----------------------------------------------------------------------------
+// 7. SELL LOGIC
+// -----------------------------------------------------------------------------
+bool is_below_all = (high < min_ema) and is_red and adx_ok
+
+if hard_lock_sell
+    if high >= min_ema
+        hard_lock_sell := false
+        awaiting_sell_reset := true
+        sell_setup_active := false
+else
+    if not awaiting_sell_reset
+        if (high >= min_ema) or (close > sell_setup_high)
+            awaiting_sell_reset := true
+    if sell_setup_active
+        if high >= min_ema
+            sell_setup_active := false
+            awaiting_sell_reset := true
+        else if close > sell_setup_high
+            sell_setup_active := false
+            awaiting_sell_reset := true
+
+bool new_sell_signal = is_below_all and not sell_setup_active and awaiting_sell_reset and not hard_lock_sell
+
+if new_sell_signal
+    if use_alerts and not enable_webhooks
+        alert("Bearish Setup Detected at " + str.tostring(close), alert.freq_once_per_bar_close)
+    sell_setup_active := true
+    sell_setup_high := high
+    sell_setup_low := low
+    sell_setup_index := bar_index
+    awaiting_sell_reset := false
+
+bool sell_confirmed = false
+if sell_setup_active and bar_index > sell_setup_index
+    if close < sell_setup_low and is_below_all
+        if in_session and in_date_range
+            sell_confirmed := true
+            sell_setup_active := false
+            hard_lock_sell := true
+            if use_alerts and not enable_webhooks
+                alert("SHORT CONFIRMED. Entering Limit Order. Price: " + str.tostring(close), alert.freq_once_per_bar_close)
+        else
+            sell_setup_active := false
+            hard_lock_sell := true
+
+// -----------------------------------------------------------------------------
+// 8. EXECUTION & VISUALS
+//    On the confirmation bar's close we fire alert(webhook_json) immediately —
+//    BEFORE any fill. The bot receives the JSON, places the limit entry itself,
+//    and then attaches this trade's own reduce-only TP + SL once the entry
+//    fills. (We still embed the same JSON in the strategy.entry() comment so it
+//    shows up in the backtester's order list.)
+//
+//    sig_dir / sig_entry / sig_tp / sig_sl publish this bar's confirmed fib
+//    bracket to section 8.5 so the tracker and the orders use the exact same
+//    numbers — one calculation, no duplicated formulas that can drift apart.
+//    buy_confirmed and sell_confirmed are mutually exclusive (one needs a green
+//    candle, the other a red one), so a single set of sig_* vars is enough.
+// -----------------------------------------------------------------------------
+grp_lines = "📉 Per-Trade Fib Lines"
+show_fib_lines = input.bool(true, "Draw entry / TP / SL lines per trade", group=grp_lines, tooltip="Short stubs drawn at the signal so you can see that trade's bracket where it happened. Display only — signals, orders and stats are unaffected.")
+line_len   = input.int(10, "Line Length (bars)", minval=1, maxval=100, group=grp_lines, tooltip="How far right of the confirmation bar each stub runs.")
+line_width = input.int(1, "Line Width", minval=1, maxval=4, group=grp_lines)
+lines_last_n = input.int(150, "Keep lines for the last N trades", minval=1, maxval=166, group=grp_lines, tooltip="3 lines per trade against a 500 line ceiling means only ~166 trades can be drawn at once. Rather than let TradingView silently prune the oldest, the tracker deletes the oldest trade's bracket itself when this many are on screen. Keeps the recent trades reliable.")
+
+int   sig_dir   = 0
+float sig_entry = na
+float sig_tp    = na
+float sig_sl    = na
+
+plotshape(new_buy_signal and is_green, style=shape.circle, location=location.abovebar, color=color.blue, size=size.tiny, title="Buy Setup")
+plotshape(buy_confirmed and is_green, style=shape.circle, location=location.abovebar, color=color.green, size=size.small, title="Buy Confirm")
+plotshape(new_sell_signal and is_red, style=shape.circle, location=location.abovebar, color=color.yellow, size=size.tiny, title="Sell Setup")
+plotshape(sell_confirmed and is_red, style=shape.circle, location=location.abovebar, color=color.red, size=size.small, title="Sell Confirm")
+
+// LONG ENTRY — each entry is independent with its own unique TP/SL
+if buy_confirmed
+    float fib_0 = buy_setup_low
+    float fib_1 = high
+    float fib_range = fib_1 - fib_0
+    float fib_entry = fib_0 + (fib_range * calc_fib_entry)
+    float take_profit = fib_0 + (fib_range * calc_fib_tp)
+    float stop_loss   = fib_0 + (fib_range * calc_fib_sl)
+    // Always use the exact Fib entry price for the limit order
+    float entry_price = fib_entry
+    float pos_size = (trade_amt * leverage) / entry_price
+
+    // Publish to the section 8.5 tracker
+    sig_dir   := 1
+    sig_entry := entry_price
+    sig_tp    := take_profit
+    sig_sl    := stop_loss
+
+    // Unique id per trade so every trade stays fully separate (own TP/SL)
+    // both in the backtester and in the live bot.
+    string trade_id = "Long_" + str.tostring(bar_index)
+    // Cancel only the previous still-unfilled long limit so a stale resting
+    // order doesn't linger.
+    if not na(dynamic_long_id)
+        strategy.cancel(dynamic_long_id)
+    dynamic_long_id := trade_id
+    pending_buy_tp := take_profit
+    pending_sell_tp := na
+
+    // Build JSON for webhook — includes the unique id so the bot can place
+    // and manage an independent reduce-only TP + SL for THIS trade only.
+    string cleanTicker = str.replace(syminfo.ticker, ".P", "")
+    string webhook_json = '{"id":"' + trade_id + '","ticker":"' + cleanTicker + '","action":"buy","limit":' + str.tostring(entry_price, format.mintick) + ',"entry":' + str.tostring(entry_price, format.mintick) + ',"tp":' + str.tostring(take_profit, format.mintick) + ',"sl":' + str.tostring(stop_loss, format.mintick) + '}'
+
+    // Send webhook alert immediately on confirmation candle close (limit entry signal)
+    if enable_webhooks
+        alert(webhook_json, alert.freq_once_per_bar_close)
+
+    // Backtest execution — unique from_entry keeps each trade's EXIT ORDERS
+    // isolated, but NOT the position itself (see header note).
+    strategy.entry(trade_id, strategy.long, qty=pos_size, limit=entry_price, comment=webhook_json)
+    strategy.exit("Exit_" + trade_id, from_entry=trade_id, limit=take_profit, stop=stop_loss, comment_loss="SL Hit", comment_profit="TP Hit")
+
+    // Bracket lines are drawn by the section 8.5 tracker, which owns the
+    // per-trade lifecycle and can therefore extend them to the resolution bar.
+
+// SHORT ENTRY — each entry is independent with its own unique TP/SL
+if sell_confirmed
+    float fib_0 = sell_setup_high
+    float fib_1 = low
+    float fib_range = fib_0 - fib_1
+    float fib_entry = fib_0 - (fib_range * calc_fib_entry)
+    float take_profit = fib_0 - (fib_range * calc_fib_tp)
+    float stop_loss   = fib_0 - (fib_range * calc_fib_sl)
+    // Always use the exact Fib entry price for the limit order
+    float entry_price = fib_entry
+    float pos_size = (trade_amt * leverage) / entry_price
+
+    // Publish to the section 8.5 tracker
+    sig_dir   := -1
+    sig_entry := entry_price
+    sig_tp    := take_profit
+    sig_sl    := stop_loss
+
+    // Unique id per trade so every trade stays fully separate (own TP/SL)
+    // both in the backtester and in the live bot.
+    string trade_id = "Short_" + str.tostring(bar_index)
+    // Cancel only the previous still-unfilled short limit so a stale resting
+    // order doesn't linger.
+    if not na(dynamic_short_id)
+        strategy.cancel(dynamic_short_id)
+    dynamic_short_id := trade_id
+    pending_sell_tp := take_profit
+    pending_buy_tp := na
+
+    // Build JSON for webhook — includes the unique id so the bot can place
+    // and manage an independent reduce-only TP + SL for THIS trade only.
+    string cleanTicker = str.replace(syminfo.ticker, ".P", "")
+    string webhook_json = '{"id":"' + trade_id + '","ticker":"' + cleanTicker + '","action":"sell","limit":' + str.tostring(entry_price, format.mintick) + ',"entry":' + str.tostring(entry_price, format.mintick) + ',"tp":' + str.tostring(take_profit, format.mintick) + ',"sl":' + str.tostring(stop_loss, format.mintick) + '}'
+
+    // Send webhook alert immediately on confirmation candle close (limit entry signal)
+    if enable_webhooks
+        alert(webhook_json, alert.freq_once_per_bar_close)
+
+    // Backtest execution — unique from_entry keeps each trade's EXIT ORDERS
+    // isolated, but NOT the position itself (see header note).
+    strategy.entry(trade_id, strategy.short, qty=pos_size, limit=entry_price, comment=webhook_json)
+    strategy.exit("Exit_" + trade_id, from_entry=trade_id, limit=take_profit, stop=stop_loss, comment_loss="SL Hit", comment_profit="TP Hit")
+
+    // Bracket lines are drawn by the section 8.5 tracker, which owns the
+    // per-trade lifecycle and can therefore extend them to the resolution bar.
+
+// -----------------------------------------------------------------------------
+// 8.5 INDEPENDENT FIB TRADE TRACKER  (the source of truth for results)
+//
+// Resolves every confirmed signal from its OWN fib bracket using price touches
+// only. It never reads strategy.closedtrades / strategy.wintrades, so the net-
+// position netting described in the header cannot corrupt it.
+//
+// Per-trade lifecycle:
+//   PENDING  order resting at the fib entry
+//            -> FILLED    long: low <= entry     short: high >= entry
+//            -> CANCELLED  fib TP reached before the entry ever filled
+//                          (the move ran away without us) — optional
+//            -> CANCELLED  still unfilled after N bars — optional
+//   FILLED   -> WIN   fib TP touched first
+//            -> LOSS  fib SL touched first
+//
+// Exits are evaluated on the fill bar too, so a trade that fills and resolves
+// inside one candle is still counted. When a single candle touches both the TP
+// and the SL the true order is unknowable from candle data, so it counts as a
+// LOSS by default (conservative); flip "same bar = loss" to change that.
+//
+// Label above the confirmation bar: number while pending/open (blue), then
+// "<n>W" green on a win, "<n>L" red on a loss, "<n>X" grey if cancelled.
+// -----------------------------------------------------------------------------
+grp_num = "🔢 Trade Number Labels"
+show_trade_numbers = input.bool(true, "Show Trade Number Labels", group=grp_num)
+num_size_opt = input.string("Normal", "Label Text Size", options=["Tiny", "Small", "Normal", "Large", "Huge"], group=grp_num)
+num_offset_atr = input.float(1.0, "Label Offset Above Bar (ATR x)", minval=0.0, step=0.1, group=grp_num)
+trk_wl_suffix = input.bool(true, "Append W / L / X to the number", group=grp_num, tooltip="Keeps the outcome readable without relying on colour alone.")
+col_open_lbl = input.color(#2962FF, "Open / Pending Colour", group=grp_num)
+col_sl_lbl   = input.color(#FF1744, "Stop Loss Colour", group=grp_num)
+col_tp_lbl   = input.color(#00E676, "Take Profit Colour", group=grp_num)
+col_canc_lbl = input.color(#787B86, "Cancelled Colour", group=grp_num)
+
+grp_trk = "🎯 Fib Tracker Rules"
+trk_sl_first  = input.bool(true, "Same bar hits TP and SL -> count as LOSS", group=grp_trk, tooltip="Candle data can't tell you which came first. On = conservative.")
+trk_cancel_tp = input.bool(true, "Cancel pending order if fib TP is reached before it fills", group=grp_trk)
+trk_expiry    = input.int(0, "Cancel pending order after N bars (0 = never)", minval=0, group=grp_trk)
+
+// state 0 = pending, 1 = filled/open, 2 = win, 3 = loss, 4 = cancelled
+var array<int>   tk_dir   = array.new_int()
+var array<float> tk_entry = array.new_float()
+var array<float> tk_tp    = array.new_float()
+var array<float> tk_sl    = array.new_float()
+var array<int>   tk_state = array.new_int()
+var array<int>   tk_bar   = array.new_int()
+var array<label> tk_label = array.new<label>()
+var array<int>   tk_act   = array.new_int()   // indices still pending or open
+
+// One bracket stub each, per trade, kept only so the oldest can be retired when
+// the drawing cap is reached.
+var array<line>  tk_ln_e  = array.new<line>()
+var array<line>  tk_ln_sl = array.new<line>()
+var array<line>  tk_ln_tp = array.new<line>()
+// FIFO of trade indices that currently own bracket lines, so we can retire the
+// oldest ourselves and stay under max_lines_count instead of relying on
+// TradingView's automatic pruning (which would leave dangling ids behind).
+var array<int>   tk_ln_own = array.new_int()
+
+var int tk_wins = 0
+var int tk_loss = 0
+var int tk_canc = 0
+
+string num_size = num_size_opt == "Tiny" ? size.tiny : num_size_opt == "Small" ? size.small : num_size_opt == "Normal" ? size.normal : num_size_opt == "Large" ? size.large : size.huge
+float tn_atr    = ta.atr(14)
+float tn_offset = (na(tn_atr) ? 0.0 : tn_atr) * num_offset_atr
+
+// --- Advance every live trade on this bar -----------------------------------
+// Walks the active list backwards so finished trades can be removed in place.
+// The size guard matters: `for k = array.size(x) - 1 to 0` on an empty array
+// would count -1 -> 0 and read out of bounds.
+if array.size(tk_act) > 0
+    for k = array.size(tk_act) - 1 to 0
+        int   idx  = array.get(tk_act, k)
+        int   st   = array.get(tk_state, idx)
+        int   dir  = array.get(tk_dir, idx)
+        float e    = array.get(tk_entry, idx)
+        float tp   = array.get(tk_tp, idx)
+        float sl   = array.get(tk_sl, idx)
+        bool  done = false
+
+        if st == 0
+            bool tp_ran_away = dir == 1 ? high >= tp : low <= tp
+            bool expired = trk_expiry > 0 and (bar_index - array.get(tk_bar, idx)) >= trk_expiry
+            if trk_cancel_tp and tp_ran_away
+                array.set(tk_state, idx, 4)
+                tk_canc += 1
+                done := true
+            else if expired
+                array.set(tk_state, idx, 4)
+                tk_canc += 1
+                done := true
+            else if (dir == 1 and low <= e) or (dir == -1 and high >= e)
+                array.set(tk_state, idx, 1)
+                st := 1
+
+        if st == 1 and not done
+            bool hit_sl = dir == 1 ? low <= sl : high >= sl
+            bool hit_tp = dir == 1 ? high >= tp : low <= tp
+            if hit_sl and hit_tp
+                array.set(tk_state, idx, trk_sl_first ? 3 : 2)
+                if trk_sl_first
+                    tk_loss += 1
+                else
+                    tk_wins += 1
+                done := true
+            else if hit_sl
+                array.set(tk_state, idx, 3)
+                tk_loss += 1
+                done := true
+            else if hit_tp
+                array.set(tk_state, idx, 2)
+                tk_wins += 1
+                done := true
+
+        if done
+            int fs = array.get(tk_state, idx)
+            label lb = array.get(tk_label, idx)
+            if not na(lb)
+                label.set_textcolor(lb, fs == 2 ? col_tp_lbl : fs == 3 ? col_sl_lbl : col_canc_lbl)
+                label.set_text(lb, str.tostring(idx + 1) + (trk_wl_suffix ? (fs == 2 ? "W" : fs == 3 ? "L" : "X") : ""))
+            array.remove(tk_act, k)
+
+// --- Register this bar's new signal (it can only fill from the NEXT bar on) --
+if sig_dir != 0 and not na(sig_entry)
+    int tn = array.size(tk_dir) + 1
+    array.push(tk_dir, sig_dir)
+    array.push(tk_entry, sig_entry)
+    array.push(tk_tp, sig_tp)
+    array.push(tk_sl, sig_sl)
+    array.push(tk_state, 0)
+    array.push(tk_bar, bar_index)
+    label lb = show_trade_numbers ? label.new(bar_index, high + tn_offset, str.tostring(tn), yloc=yloc.price, style=label.style_none, textcolor=col_open_lbl, size=num_size, textalign=text.align_center) : na
+    array.push(tk_label, lb)
+    array.push(tk_act, tn - 1)
+
+    // Entry dashed (blue long / yellow short), SL red, TP green. Short stubs
+    // right at the signal, line_len bars wide.
+    array.push(tk_ln_e,  show_fib_lines ? line.new(bar_index, sig_entry, bar_index + line_len, sig_entry, color=(sig_dir == 1 ? color.blue : color.yellow), style=line.style_dashed, width=line_width) : na)
+    array.push(tk_ln_sl, show_fib_lines ? line.new(bar_index, sig_sl, bar_index + line_len, sig_sl, color=color.red, style=line.style_solid, width=line_width) : na)
+    array.push(tk_ln_tp, show_fib_lines ? line.new(bar_index, sig_tp, bar_index + line_len, sig_tp, color=color.green, style=line.style_solid, width=line_width) : na)
+
+    // Retire the oldest bracket once we are at the cap.
+    if show_fib_lines
+        array.push(tk_ln_own, tn - 1)
+        if array.size(tk_ln_own) > lines_last_n
+            int old = array.shift(tk_ln_own)
+            line o_e  = array.get(tk_ln_e, old)
+            line o_sl = array.get(tk_ln_sl, old)
+            line o_tp = array.get(tk_ln_tp, old)
+            if not na(o_e)
+                line.delete(o_e)
+                array.set(tk_ln_e, old, na)
+            if not na(o_sl)
+                line.delete(o_sl)
+                array.set(tk_ln_sl, old, na)
+            if not na(o_tp)
+                line.delete(o_tp)
+                array.set(tk_ln_tp, old, na)
+
+// --- Tracker statistics -----------------------------------------------------
+int   tk_signals = array.size(tk_dir)
+int   tk_live    = array.size(tk_act)
+int   tk_closed  = tk_wins + tk_loss
+float tk_wr      = tk_closed > 0 ? 100.0 * tk_wins / tk_closed : na
+float tk_wr_frac = tk_closed > 0 ? 1.0 * tk_wins / tk_closed : na
+
+// R:R straight from the fib multipliers: reward and risk in units of the fib
+// range, so it is identical for every trade regardless of price level.
+float tk_risk_u = calc_fib_entry - calc_fib_sl
+float tk_rew_u  = calc_fib_tp - calc_fib_entry
+float tk_rr     = tk_risk_u > 0 ? tk_rew_u / tk_risk_u : na
+float tk_be_wr  = na(tk_rr) ? na : 100.0 / (1.0 + tk_rr)
+float tk_exp_r  = na(tk_rr) or na(tk_wr_frac) ? na : tk_wr_frac * tk_rr - (1.0 - tk_wr_frac)
+
+// -----------------------------------------------------------------------------
+// 9. RESULTS DASHBOARD  (driven by the section 8.5 tracker, not the backtester)
+// -----------------------------------------------------------------------------
+var table results_tbl = table.new(position.top_right, 2, 11, bgcolor = color.white, border_width = 1, border_color = color.black)
+
+// `barstate.islast` alone is not enough here: this strategy runs without
+// calc_on_every_tick, so on a live unconfirmed bar it can stay false and the
+// table would never populate until the candle closed. isconfirmed covers that.
+if barstate.islast or barstate.isconfirmed
+    color c_head_bg = #2962FF
+    color c_win_bg  = #00E676
+    color c_loss_bg = #FF1744
+    color c_rate_bg = #FF9100
+    color c_mode_bg = #607D8B
+    color c_rr_bg   = #7E57C2
+    color c_webhook_bg = enable_webhooks ? #00E676 : #FF1744
+    color c_val_text = color.black
+    color c_lbl_text = color.white
+
+    string mode_name = "Custom"
+    if selected_preset == "Preset 1: Aggressive (Scalp)"
+        mode_name := "P1: Aggr."
+    else if selected_preset == "Preset 2: Balanced (Day)"
+        mode_name := "P2: Bal."
+    else if selected_preset == "Preset 3: Conservative (Swing)"
+        mode_name := "P3: Cons."
+    else if selected_preset == "Preset 4: Fast Scalp"
+        mode_name := "P4: Fast"
+    else if selected_preset == "Preset 5: Trend Rider"
+        mode_name := "P5: Trend"
+    else if selected_preset == "Preset 6: Wide Swing"
+        mode_name := "P6: Wide"
+    else if selected_preset == "Preset 7: Micro Scalp"
+        mode_name := "P7: Micro"
+    else if selected_preset == "Preset 8: Slow Trend"
+        mode_name := "P8: Slow"
+
+    table.cell(results_tbl, 0, 0, "MODE", text_color=c_lbl_text, bgcolor=c_mode_bg, text_size=size.small)
+    table.cell(results_tbl, 1, 0, mode_name, text_color=c_lbl_text, bgcolor=c_mode_bg, text_size=size.small)
+
+    string webhook_status = enable_webhooks ? "ON" : "OFF"
+    table.cell(results_tbl, 0, 1, "WEBHOOK", text_color=c_lbl_text, bgcolor=c_webhook_bg, text_size=size.small)
+    table.cell(results_tbl, 1, 1, webhook_status, text_color=c_lbl_text, bgcolor=c_webhook_bg, text_size=size.small)
+
+    // Resolved = wins + losses. Signals that never filled, or are still running,
+    // are reported separately so the win rate is never diluted by them.
+    table.cell(results_tbl, 0, 2, "RESOLVED", text_color=c_lbl_text, bgcolor=c_head_bg, text_size=size.small)
+    table.cell(results_tbl, 1, 2, str.tostring(tk_closed), text_color=c_val_text, bgcolor=color.white, text_size=size.small)
+
+    table.cell(results_tbl, 0, 3, "WINS", text_color=c_lbl_text, bgcolor=c_win_bg, text_size=size.small)
+    table.cell(results_tbl, 1, 3, str.tostring(tk_wins), text_color=color.green, bgcolor=color.white, text_size=size.small)
+
+    table.cell(results_tbl, 0, 4, "LOSSES", text_color=c_lbl_text, bgcolor=c_loss_bg, text_size=size.small)
+    table.cell(results_tbl, 1, 4, str.tostring(tk_loss), text_color=color.red, bgcolor=color.white, text_size=size.small)
+
+    table.cell(results_tbl, 0, 5, "WIN %", text_color=c_lbl_text, bgcolor=c_rate_bg, text_size=size.small)
+    table.cell(results_tbl, 1, 5, na(tk_wr) ? "n/a" : str.tostring(tk_wr, "#.##") + "%", text_color=c_val_text, bgcolor=color.white, text_size=size.small)
+
+    table.cell(results_tbl, 0, 6, "R : R", text_color=c_lbl_text, bgcolor=c_rr_bg, text_size=size.small)
+    table.cell(results_tbl, 1, 6, na(tk_rr) ? "n/a" : str.tostring(tk_rr, "#.##") + " : 1", text_color=c_val_text, bgcolor=color.white, text_size=size.small)
+
+    // Win rate this R:R needs just to break even. WIN % above it = edge.
+    table.cell(results_tbl, 0, 7, "B/E WIN %", text_color=c_lbl_text, bgcolor=c_rr_bg, text_size=size.small)
+    table.cell(results_tbl, 1, 7, na(tk_be_wr) ? "n/a" : str.tostring(tk_be_wr, "#.##") + "%", text_color=c_val_text, bgcolor=color.white, text_size=size.small)
+
+    // Expectancy per trade in units of risk (R).
+    table.cell(results_tbl, 0, 8, "EXPECT R", text_color=c_lbl_text, bgcolor=c_head_bg, text_size=size.small)
+    table.cell(results_tbl, 1, 8, na(tk_exp_r) ? "n/a" : str.tostring(tk_exp_r, "#.###"), text_color=na(tk_exp_r) ? c_val_text : (tk_exp_r >= 0 ? color.green : color.red), bgcolor=color.white, text_size=size.small)
+
+    table.cell(results_tbl, 0, 9, "LIVE / CANC", text_color=c_lbl_text, bgcolor=c_mode_bg, text_size=size.small)
+    table.cell(results_tbl, 1, 9, str.tostring(tk_live) + " / " + str.tostring(tk_canc), text_color=c_val_text, bgcolor=color.white, text_size=size.small)
+
+    // Echoes the optimizer's handshake number. Every other cell above was
+    // computed in the same pass that wrote this one, so a matching RUN value is
+    // proof the whole table is current.
+    table.cell(results_tbl, 0, 10, "RUN", text_color=c_lbl_text, bgcolor=c_head_bg, text_size=size.small)
+    table.cell(results_tbl, 1, 10, str.tostring(in_run_id), text_color=c_val_text, bgcolor=color.white, text_size=size.small)
