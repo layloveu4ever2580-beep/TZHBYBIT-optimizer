@@ -132,5 +132,45 @@ class Tracker(unittest.TestCase):
         self.assertLess(s_fee["expectancy_r"], s_gross["expectancy_r"])
 
 
+class AdxFilter(unittest.TestCase):
+    def test_flat_market_adx_is_zero(self):
+        bars = [Bar(t=i * 1_800_000, o=10.0, h=10.0, l=10.0, c=10.0) for i in range(60)]
+        vals = st.adx([b.h for b in bars], [b.l for b in bars], [b.c for b in bars], 14)
+        self.assertIsNone(vals[20])
+        self.assertEqual(vals[-1], 0.0)
+
+    def test_trend_adx_is_above_25(self):
+        bars = [Bar(t=i * 1_800_000, o=10.0 + i, h=11.0 + i, l=9.0 + i, c=10.5 + i)
+                for i in range(80)]
+        vals = st.adx([b.h for b in bars], [b.l for b in bars], [b.c for b in bars], 14)
+        self.assertIsNotNone(vals[-1])
+        self.assertGreater(vals[-1], 25.0)
+
+    def test_adx_blocks_setup_and_confirmation(self):
+        setup = Bar(t=0, o=10.0, h=12.0, l=11.0, c=11.5)
+        confirm = Bar(t=1, o=11.5, h=13.0, l=11.5, c=12.5)
+        s = st._Side()
+        st._step_buy(s, setup, 0, 10.0, True, False)
+        self.assertFalse(s.active)
+        st._step_buy(s, setup, 0, 10.0, True, True)
+        self.assertTrue(s.active)
+        self.assertFalse(st._step_buy(s, confirm, 1, 10.0, True, False))
+        self.assertTrue(st._step_buy(s, confirm, 1, 10.0, True, True))
+
+
+
+class AdxSweep(unittest.TestCase):
+    def test_sweep_visits_each_length(self):
+        from src import sweep_run
+        bars = [Bar(t=i * 1_800_000, o=1.0 + i * 0.01, h=1.2 + i * 0.01,
+                    l=0.9 + i * 0.01, c=1.1 + i * 0.01) for i in range(80)]
+        base = Params(ema1=2, ema2=3, ema3=4, ema4=5, use_session=False, use_dates=False)
+        cfg = {"len_range": (5, 7, 1), "min_resolved": 1, "rank_by": "win_rate"}
+        seen = []
+        _, rows = sweep_run.sweep_adx(bars, base, cfg, on_row=seen.append)
+        self.assertEqual([r["adx_len"] for r in rows], [5, 6, 7])
+        self.assertEqual(len(seen), 3)
+
+
 if __name__ == "__main__":
     unittest.main()

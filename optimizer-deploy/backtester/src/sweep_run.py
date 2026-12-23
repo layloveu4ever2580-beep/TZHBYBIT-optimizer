@@ -167,6 +167,22 @@ def sweep_fib(bars, base, cfg, tick=None, on_row=None):
     return best(rows, cfg["min_resolved"], cfg["rank_by"], cfg.get("rank_dir", "max")), rows
 
 
+def sweep_adx(bars, base, cfg, tick=None, on_row=None):
+    """Last stage. base already holds the chosen EMAs and fib levels. Tries each ADX length."""
+    lengths = [int(v) for v in grid(*cfg["len_range"])]
+    total, done = len(lengths), 0
+    rows = []
+    for length in lengths:
+        row = {"adx_len": length, **evaluate(bars, replace(base, adx_len=length))}
+        rows.append(row)
+        done += 1
+        if on_row:
+            on_row(row)
+        if tick:
+            tick(done, total)
+    return best(rows, cfg["min_resolved"], cfg["rank_by"], cfg.get("rank_dir", "max")), rows
+
+
 # ---- all-together search -------------------------------------------------------------------
 #
 # The strategy only uses the four EMAs through their highest and lowest value, so EMA values

@@ -42,6 +42,8 @@ GROUPS = [
     ("Coin and timeframe", "☁", ["exchange", "symbol", "interval", "min_resolved", "rank_by", "rank_dir"]),
     ("Reward and fees", "🎀", ["rr", "fees", "fee_percent"]),
     ("Session and dates", "🌙", ["session", "session_start", "session_end", "date_start", "date_end"]),
+    ("ADX filter", "📈", ["use_adx", "adx_len", "adx_min", "run_adx_search", "adx_len_start", "adx_len_end",
+                                 "adx_len_step"]),
     ("Fix or sweep each EMA", "📌", ["fix_ema1", "fixed_ema1", "fix_ema2", "ema2", "fix_ema3", "ema3",
                                     "fix_ema4", "ema4_during_a"]),
     ("Search style", "🧭", ["search_mode", "dedup", "combo_cap"]),
@@ -391,6 +393,8 @@ def _combo_note(o):
         text = f"{plan['ema_total']:,} EMA tests"
     if plan["fib_total"]:
         text += f" + {plan['fib_total']:,} fib tests"
+    if plan["adx_total"]:
+        text += f" + {plan['adx_total']:,} ADX tests"
     text += f" = {plan['total']:,} tests"
     big = plan["total"] > o["combo_cap"]
     if big:
@@ -416,9 +420,12 @@ COMBO_JS = """
     else { ema = lens.reduce(function (a, b) { return a + b; }, 0) || 1; }
     var fib = q('run_fib_search').checked
       ? len(num('entry_min'), num('entry_max'), num('entry_step')) * len(num('sl_min'), num('sl_max'), num('sl_step')) : 0;
-    var total = ema + fib, cap = num('combo_cap');
+    var adx = q('use_adx').checked && q('run_adx_search').checked
+      ? len(num('adx_len_start'), num('adx_len_end'), num('adx_len_step')) : 0;
+    var total = ema + fib + adx, cap = num('combo_cap');
     var text = (grid && lens.length > 1 && q('dedup').checked ? 'Up to ' : '') + ema.toLocaleString() +
       (grid ? ' EMA mixes' : ' EMA tests') + (fib ? ' + ' + fib.toLocaleString() + ' fib tests' : '') +
+      (adx ? ' + ' + adx.toLocaleString() + ' ADX tests' : '') +
       ' = ' + total.toLocaleString() + ' tests' +
       (grid && lens.length > 1 && q('dedup').checked ? ' (reordered duplicates are removed when the run starts)' : '');
     if (total > cap) { text += '. Above the cap of ' + cap.toLocaleString() + ', so the run would be refused.'; }

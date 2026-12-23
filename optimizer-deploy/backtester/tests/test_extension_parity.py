@@ -127,9 +127,13 @@ class Cap(unittest.TestCase):
     def test_chain_count_is_a_sum_and_grid_count_is_a_product(self):
         o = opt.defaults()
         chain = pipeline.plan_counts(o)
-        self.assertEqual(chain["total"], 501 + 401)
+        self.assertEqual(chain["ema_total"], 501 + 401)
+        self.assertEqual(chain["adx_total"], 15)
+        self.assertEqual(chain["total"], 501 + 401 + 15)
         o["search_mode"], o["dedup"] = "grid", False
-        self.assertEqual(pipeline.plan_counts(o)["total"], 501 * 401)
+        self.assertEqual(pipeline.plan_counts(o)["ema_total"], 501 * 401)
+        o["run_adx_search"] = False
+        self.assertEqual(pipeline.plan_counts(o)["adx_total"], 0)
 
     def test_run_above_the_cap_is_refused_with_a_message(self):
         o = opt.defaults()
@@ -335,7 +339,7 @@ class Pages(unittest.TestCase):
     def test_main_page_shows_the_search_style_and_count(self):
         html = webapp.render(opt.defaults())
         self.assertIn('id="combo-count"', html)
-        self.assertIn("902 EMA tests = 902 tests", html)
+        self.assertIn("902 EMA tests + 15 ADX tests = 917 tests", html)
 
     def test_new_routes_are_listed_as_actions(self):
         for route in ("/save-settings", "/monthly-build", "/use-row", "/quick-test", "/reset"):

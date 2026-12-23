@@ -41,6 +41,9 @@ class Params:
     expiry_bars: int = 0          # 0 means a pending entry never expires
     fees: bool = False            # subtract trading fees from expectancy (win rate is unchanged)
     fee_rate: float = 0.00055     # per fill, same as the Pine script's 0.055 percent
+    use_adx: bool = True          # ADX trend-strength filter, same as the Pine script
+    adx_len: int = 14
+    adx_min: float = 25.0
 
 
 @dataclass
@@ -83,6 +86,72 @@ def ema(values, n):
     return out
 
 
+def rma(values, n):
+    """Wilder's smoothing, same shape as Pine's ta.rma."""
+    out = [None] * len(values)
+    if n < 1 or len(values) < n:
+        return out
+    seed = sum(values[:n]) / n
+    out[n - 1] = seed
+    prev = seed
+    for i in range(n, len(values)):
+        prev = (prev * (n - 1) + values[i]) / n
+        out[i] = prev
+    return out
+
+
+def adx(highs, lows, closes, n):
+    """Wilder ADX, matching Pine's ta.dmi(n, n). None until enough bars exist."""
+    size = len(closes)
+    if size == 0:
+        return []
+    tr = [0.0] * size
+    plus_dm = [0.0] * size
+    minus_dm = [0.0] * size
+    for i in range(1, size):
+        up = highs[i] - highs[i - 1]
+        down = lows[i - 1] - lows[i]
+        if up > down and up > 0:
+            plus_dm[i] = up
+        if down > up and down > 0:
+            minus_dm[i] = down
+        tr[i] = max(highs[i] - lows[i], abs(highs[i] - closes[i - 1]), abs(lows[i] - closes[i - 1]))
+    tr[0] = highs[0] - lows[0]
+
+    atr = rma(tr, n)
+    plus_rma = rma(plus_dm, n)
+    minus_rma = rma(minus_dm, n)
+
+    dx = [None] * size
+    for i in range(size):
+        if atr[i] is None:
+            continue
+        if atr[i] == 0:
+            dx[i] = 0.0
+            continue
+        plus_di = 100.0 * plus_rma[i] / atr[i]
+        minus_di = 100.0 * minus_rma[i] / atr[i]
+        total = plus_di + minus_di
+        dx[i] = 100.0 * abs(plus_di - minus_di) / total if total else 0.0
+
+    # ADX is an RMA of DX. DX begins at n-1, so its seed needs another n bars.
+    out = [None] * size
+    start = n - 1
+    seed_end = start + n
+    if seed_end > size:
+        return out
+    seed_values = dx[start:seed_end]
+    if any(v is None for v in seed_values):
+        return out
+    seed = sum(seed_values) / n
+    out[seed_end - 1] = seed
+    prev = seed
+    for i in range(seed_end, size):
+        prev = (prev * (n - 1) + dx[i]) / n
+        out[i] = prev
+    return out
+
+
 def in_session(t, p):
     if not p.use_session:
         return True
@@ -98,9 +167,9 @@ def in_dates(t, p):
     return (not p.use_dates) or (p.start_ms <= t <= p.end_ms)
 
 
-def _step_buy(s, b, i, mx, sess_ok):
+def _step_buy(s, b, i, mx, sess_ok, adx_ok=True):
     """Pine section 6. Returns True when a long is confirmed on this bar."""
-    above = mx is not None and b.l > mx and b.c > b.o
+    above = mx is not None and b.l > mx and b.c > b.o and adx_ok
     if s.lock:
         if mx is not None and b.l <= mx:
             s.lock, s.awaiting, s.active = False, True, False
@@ -121,9 +190,9 @@ def _step_buy(s, b, i, mx, sess_ok):
     return False
 
 
-def _step_sell(s, b, i, mn, sess_ok):
+def _step_sell(s, b, i, mn, sess_ok, adx_ok=True):
     """Pine section 7. Returns True when a short is confirmed on this bar."""
-    below = mn is not None and b.h < mn and b.c < b.o
+    below = mn is not None and b.h < mn and b.c < b.o and adx_ok
     if s.lock:
         if mn is not None and b.h >= mn:
             s.lock, s.awaiting, s.active = False, True, False
@@ -174,7 +243,10 @@ def _advance(tr, b, i, p):
 def run(bars, p):
     """Run the strategy over bars. Returns (trades, stats)."""
     closes = [b.c for b in bars]
+    highs = [b.h for b in bars]
+    lows = [b.l for b in bars]
     emas = [ema(closes, n) for n in (p.ema1, p.ema2, p.ema3, p.ema4)]
+    adx_vals = adx(highs, lows, closes, p.adx_len) if p.use_adx else None
     # Reward to risk in fib units: (tp - entry) / (entry - sl). With rr set, tp follows it.
     fib_tp = p.fib_tp if p.rr is None else p.fib_entry + p.rr * (p.fib_entry - p.fib_sl)
     buy, sell = _Side(), _Side()
@@ -186,12 +258,13 @@ def run(bars, p):
         mx = max(vals) if has_all else None
         mn = min(vals) if has_all else None
         sess_ok = in_session(b.t, p) and in_dates(b.t, p)
+        adx_ok = adx_vals is None or (adx_vals[i] is not None and adx_vals[i] >= p.adx_min)
 
         for tr in live:
             _advance(tr, b, i, p)
         live = [tr for tr in live if tr.outcome in ("pending", "open")]
 
-        if _step_buy(buy, b, i, mx, sess_ok):
+        if _step_buy(buy, b, i, mx, sess_ok, adx_ok):
             rng = b.h - buy.low
             trade = Trade(
                 direction=1,
@@ -204,7 +277,7 @@ def run(bars, p):
             trades.append(trade)
             live.append(trade)
 
-        if _step_sell(sell, b, i, mn, sess_ok):
+        if _step_sell(sell, b, i, mn, sess_ok, adx_ok):
             rng = sell.high - b.l
             trade = Trade(
                 direction=-1,

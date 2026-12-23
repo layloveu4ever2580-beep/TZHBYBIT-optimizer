@@ -47,6 +47,9 @@ def base_params(o):
         end_ms=hcm_ms(o["date_end"]),
         fees=o["fees"],
         fee_rate=o["fee_percent"] / 100,
+        use_adx=o["use_adx"],
+        adx_len=o["adx_len"],
+        adx_min=o["adx_min"],
     )
 
 
@@ -83,6 +86,19 @@ def fib_cfg(o):
     }
 
 
+def adx_cfg(o):
+    return {
+        "len_range": (o["adx_len_start"], o["adx_len_end"], o["adx_len_step"]),
+        "min_resolved": o["min_resolved"],
+        "rank_by": o["rank_by"],
+        "rank_dir": o["rank_dir"],
+    }
+
+
+def adx_search_on(o):
+    return bool(o["use_adx"] and o["run_adx_search"])
+
+
 def plan_counts(o):
     """How many tests a coin run will do. Used for the page and for the test cap.
 
@@ -104,8 +120,9 @@ def plan_counts(o):
     if o["run_fib_search"]:
         fc = fib_cfg(o)
         fib_total = len(sweep_run.grid(*fc["entry_range"])) * len(sweep_run.grid(*fc["sl_range"]))
-    return {"mode": o["search_mode"], "ema_total": ema_total, "fib_total": fib_total,
-            "total": ema_total + fib_total, "raw": raw, "exact": exact}
+    adx_total = len(sweep_run.grid(*adx_cfg(o)["len_range"])) if adx_search_on(o) else 0
+    return {"mode": o["search_mode"], "ema_total": ema_total, "fib_total": fib_total, "adx_total": adx_total,
+            "total": ema_total + fib_total + adx_total, "raw": raw, "exact": exact}
 
 
 def check_plan(o):
@@ -216,12 +233,15 @@ def _top10(rows, o, ema):
     eligible = sweep_run.sort_best_first(eligible, key, o.get("rank_dir", "max"))
     out = []
     for r in eligible[:TOP_N]:
-        if "entry" in r:
+        if "tp" in r:
+            entry, sl, tp = r["entry"], r["sl"], r["tp"]
+        elif "entry" in r:
             entry, sl = r["entry"], r["sl"]
             tp = round(entry + o["rr"] * (entry - sl), 6)
         else:
             entry, sl, tp = o["fib_entry_start"], o["fib_sl_start"], o["fib_tp_start"]
         out.append({
+            "adx_len": r.get("adx_len"),
             "ema1": r.get("ema1", ema[1]), "ema2": r.get("ema2", ema[2]),
             "ema3": r.get("ema3", ema[3]), "ema4": r.get("ema4", ema[4]),
             "entry": entry, "sl": sl, "tp": tp,
@@ -236,13 +256,17 @@ STAGE_LABELS = {"grid": "All together", "fib": "Fib"}
 
 def _report_row(r, o):
     """One tested row as the list stored in a report (order of reports.COLUMN_KEYS)."""
-    if "entry" in r:
+    if "tp" in r:
+        entry, sl, tp = r["entry"], r["sl"], r["tp"]
+    elif "entry" in r:
         entry, sl = r["entry"], r["sl"]
         tp = round(entry + o["rr"] * (entry - sl), 6)
     else:
         entry, sl, tp = o["fib_entry_start"], o["fib_sl_start"], o["fib_tp_start"]
     stage = r.get("stage")
     label = f"EMA {stage}" if isinstance(stage, int) else STAGE_LABELS.get(stage, "Fixed values")
+    if stage == "adx":
+        label = f"ADX {r.get('adx_len')}"
     return [label, r.get("ema1"), r.get("ema2"), r.get("ema3"), r.get("ema4"), entry, sl, tp,
             r["resolved"], r["wins"], r["losses"], r["live"], r["cancelled"],
             r["win_rate"], r["expectancy_r"], r["expectancy_gross"]]
@@ -289,6 +313,7 @@ def run_coin(symbol, o, should_stop=None):
     grid_mode = o["search_mode"] == "grid"
     state = {"ema_total": plan["ema_total"]}
     fib_total = plan["fib_total"]
+    adx_total = plan["adx_total"]
     PROGRESS.update(label=symbol, run_done=0, run_total=plan["total"], best=None, current="")
     started = time.time()
     collected, dedup_info = [], None
@@ -299,7 +324,7 @@ def run_coin(symbol, o, should_stop=None):
 
     def on_plan(total, info):
         state["ema_total"] = total
-        PROGRESS["run_total"] = total + fib_total
+        PROGRESS["run_total"] = total + fib_total + adx_total
 
     try:
         PROGRESS["label"] = f"{symbol} · downloading candles"
@@ -354,6 +379,28 @@ def run_coin(symbol, o, should_stop=None):
                 last = cfg["order"][-1] if cfg["order"] else None
                 last_rows = [r for r in all_rows if r.get("stage") == last] or all_rows
             top10 = _top10(last_rows, o, best_emas)
+
+        best_adx_len = o["adx_len"]
+        if adx_search_on(o):
+            PROGRESS["label"] = f"{symbol} - testing ADX lengths"
+            adx_base = replace(base, ema1=ema["ema1"], ema2=ema["ema2"], ema3=ema["ema3"], ema4=ema["ema4"],
+                               fib_entry=entry, fib_sl=sl, fib_tp=tp, rr=None)
+
+            def on_adx_row(row):
+                on_row({**ema, "entry": entry, "sl": sl, "tp": tp, **row, "stage": "adx"})
+
+            best_adx, adx_rows = sweep_run.sweep_adx(bars, adx_base, adx_cfg(o),
+                                                     tick=_offset_tick(ema_total + fib_total, should_stop),
+                                                     on_row=on_adx_row)
+            if best_adx is None:
+                result = {"symbol": symbol, "interval": o["interval"],
+                          "status": "no ADX length has enough resolved trades"}
+                _save(result, o)
+                _save_report(symbol, o, collected, started, False, dedup_info)
+                return result
+            best_adx_len = best_adx["adx_len"]
+            block = _result_block(best_adx)
+            top10 = _top10([{**r, "entry": entry, "sl": sl, "tp": tp} for r in adx_rows], o, best_emas)
     except StopRequested:
         _save_report(symbol, o, collected, started, True, dedup_info)
         raise
@@ -366,10 +413,13 @@ def run_coin(symbol, o, should_stop=None):
         "fib": {"entry": entry, "sl": sl, "tp": tp},
         "fib_search": bool(o["run_fib_search"]),
         "search_mode": o["search_mode"],
+        "adx_len": best_adx_len,
+        "adx_search": adx_search_on(o),
         "result": block,
         "top10": top10,
         "options": {k: o[k] for k in ("fees", "fee_percent", "rank_by", "rank_dir", "rr", "session",
-                                       "session_start", "session_end", "date_start", "date_end")},
+                                       "session_start", "session_end", "date_start", "date_end", "use_adx", "adx_min",
+                                       "run_adx_search")},
     }
     result["report_id"] = _save_report(symbol, o, collected, started, False, dedup_info)
     _save(result, o)
@@ -382,6 +432,8 @@ def apply_best_values(o, result):
     if result.get("status") != "ok":
         return out
     e, f = result["ema"], result["fib"]
+    if result.get("adx_len"):
+        out["adx_len"] = result["adx_len"]
     out.update(fixed_ema1=e["ema1"], ema2=e["ema2"], ema3=e["ema3"], ema4_during_a=e["ema4"],
                fib_entry_start=f["entry"], fib_sl_start=f["sl"], fib_tp_start=f["tp"])
     return out
