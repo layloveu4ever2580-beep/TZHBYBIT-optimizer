@@ -158,5 +158,19 @@ class AdxFilter(unittest.TestCase):
         self.assertTrue(st._step_buy(s, confirm, 1, 10.0, True, True))
 
 
+
+class AdxSweep(unittest.TestCase):
+    def test_sweep_visits_each_length(self):
+        from src import sweep_run
+        bars = [Bar(t=i * 1_800_000, o=1.0 + i * 0.01, h=1.2 + i * 0.01,
+                    l=0.9 + i * 0.01, c=1.1 + i * 0.01) for i in range(80)]
+        base = Params(ema1=2, ema2=3, ema3=4, ema4=5, use_session=False, use_dates=False)
+        cfg = {"len_range": (5, 7, 1), "min_resolved": 1, "rank_by": "win_rate"}
+        seen = []
+        _, rows = sweep_run.sweep_adx(bars, base, cfg, on_row=seen.append)
+        self.assertEqual([r["adx_len"] for r in rows], [5, 6, 7])
+        self.assertEqual(len(seen), 3)
+
+
 if __name__ == "__main__":
     unittest.main()

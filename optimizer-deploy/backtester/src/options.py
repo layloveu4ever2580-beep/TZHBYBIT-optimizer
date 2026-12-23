@@ -25,6 +25,10 @@ FIELDS = [
     ("use_adx", "bool", True, "Enable ADX filter"),
     ("adx_len", "int", 14, "ADX length"),
     ("adx_min", "float", 25.0, "Minimum ADX"),
+    ("run_adx_search", "bool", True, "Search the ADX length after the EMA and fib searches"),
+    ("adx_len_start", "int", 7, "ADX length search, from"),
+    ("adx_len_end", "int", 21, "ADX length search, to"),
+    ("adx_len_step", "int", 1, "ADX length search, step"),
     ("fib_entry_start", "float", 0.825, "Entry fib, for the EMA sweep"),
     ("fib_sl_start", "float", -1.885, "Stop loss fib, for the EMA sweep"),
     ("fib_tp_start", "float", 6.488, "Take profit fib, for the EMA sweep"),
@@ -151,6 +155,10 @@ def validate(o):
         raise ValueError("ADX length must be at least 1")
     if o["adx_min"] < 0:
         raise ValueError("Minimum ADX cannot be negative")
+    if o["adx_len_start"] < 1 or o["adx_len_end"] < 1 or o["adx_len_step"] < 1:
+        raise ValueError("ADX length search values must be at least 1")
+    if o["adx_len_start"] > o["adx_len_end"]:
+        raise ValueError("ADX length search start must not be above its end")
     if o["rr"] <= 0:
         raise ValueError("Reward to risk must be above 0")
     if o["fee_percent"] < 0:
