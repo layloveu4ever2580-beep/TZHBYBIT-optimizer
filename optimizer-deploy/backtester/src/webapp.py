@@ -35,7 +35,7 @@ CONTENT_TYPES = {".png": "image/png", ".svg": "image/svg+xml"}
 MAX_BODY = 20_000
 ACTION_ROUTES = ("/save", "/run-coin", "/run-all", "/stop", "/refresh-coins", "/leverage", "/quick-test",
                  "/reset", "/save-settings", "/monthly-build", "/use-row", "/report-delete", "/reports-clear")
-SYMBOL_RE = re.compile(r"^[A-Z0-9]{2,20}USDT$")
+SYMBOL_RE = re.compile(r"^[A-Z0-9]{1,20}USDT$")
 
 # Option groups shown as cards on the page. Field names must match options.FIELDS.
 GROUPS = [

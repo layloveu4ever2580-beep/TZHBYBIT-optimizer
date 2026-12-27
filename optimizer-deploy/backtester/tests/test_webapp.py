@@ -132,5 +132,14 @@ class Page(unittest.TestCase):
             self.assertIn(f'formaction="{route}"', html)
 
 
+
+class OneLetterCoin(unittest.TestCase):
+    def test_one_letter_coins_are_accepted(self):
+        for sym in ("WUSDT", "AVNTUSDT", "1000PEPEUSDT"):
+            self.assertTrue(webapp.SYMBOL_RE.match(sym), sym)
+        for sym in ("USDT", "wusdt", "W-USDT", "WUSDC"):
+            self.assertFalse(webapp.SYMBOL_RE.match(sym), sym)
+
+
 if __name__ == "__main__":
     unittest.main()
